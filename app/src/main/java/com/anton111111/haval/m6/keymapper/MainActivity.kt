@@ -24,7 +24,6 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ViewTimeline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,7 +39,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -161,7 +159,10 @@ private fun KeyMapperScreen(viewModel: KeyMapperViewModel) {
     KeyMapperContent(
         state = state,
         serviceLogs = serviceLogs,
+        serviceLogCaptureEnabled = state.settings.logCaptureEnabled,
         onSetServiceEnabled = viewModel::setServiceEnabled,
+        quietMode = state.settings.quietMode,
+        onSetQuietMode = viewModel::setQuietMode,
         onRestoreStockKeys = viewModel::restoreStockKeys,
         onSetAction = { value, long, action -> viewModel.setAction(value, long, action) },
         onSetActionTargetApp = { value, long, packageName ->
@@ -175,7 +176,7 @@ private fun KeyMapperScreen(viewModel: KeyMapperViewModel) {
         onClearLastCrash = viewModel::clearLastCrash,
         onShareCrash = { crash -> activity?.shareCrash(crash) },
         onSaveCrash = { crash -> activity?.saveCrash(crash) },
-        onSetServiceLogCaptureEnabled = ServiceEventLogStore::setCaptureEnabled,
+        onSetServiceLogCaptureEnabled = viewModel::setServiceLogCaptureEnabled,
         onClearServiceLog = ServiceEventLogStore::clear,
         onShareServiceLog = { activity?.shareServiceLog(ServiceEventLogStore.exportText()) },
     )
@@ -185,7 +186,10 @@ private fun KeyMapperScreen(viewModel: KeyMapperViewModel) {
 private fun KeyMapperContent(
     state: MapperUiState,
     serviceLogs: List<ServiceLogEntry>,
+    serviceLogCaptureEnabled: Boolean,
     onSetServiceEnabled: (Boolean) -> Unit,
+    quietMode: Boolean,
+    onSetQuietMode: (Boolean) -> Unit,
     onRestoreStockKeys: () -> Unit,
     onSetAction: (Int, Boolean, KeyAction) -> Unit,
     onSetActionTargetApp: (Int, Boolean, String?) -> Unit,
@@ -199,10 +203,6 @@ private fun KeyMapperContent(
 ) {
     var showCrashDialog by remember { mutableStateOf(false) }
     var showServiceLogDialog by remember { mutableStateOf(false) }
-    DisposableEffect(showServiceLogDialog) {
-        onSetServiceLogCaptureEnabled(showServiceLogDialog)
-        onDispose { onSetServiceLogCaptureEnabled(false) }
-    }
     Scaffold { padding ->
         LazyColumn(
             modifier = Modifier
@@ -287,7 +287,7 @@ private fun KeyMapperContent(
             }
             item {
                 Text(
-                    "Кратко: включите «Фоновое переназначение», затем выберите действия для 1-го " +
+                    "Включите «Фоновое переназначение», затем выберите действия для 1-го " +
                             "и 2-го нажатия в нужной кнопке. Если задано хотя бы одно действие, " +
                             "штатная обработка этой кнопки блокируется. Чтобы вернуть поведение " +
                             "с завода, сбросьте правило кнопки или нажмите «Восстановить штатные кнопки и выключить».",
@@ -303,6 +303,21 @@ private fun KeyMapperContent(
                         enabled = !state.loading,
                     )
                 }
+            }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Тихий режим (без Toast)", Modifier.weight(1f))
+                    Switch(
+                        checked = quietMode,
+                        onCheckedChange = onSetQuietMode,
+                        enabled = !state.loading,
+                    )
+                }
+                Text(
+                    "Если включен тихий режим тогда на старте сервиса не будет отображаться Toast уведомление о том что сервис запущен. " +
+                            "Включение/выключение тихого режима не требует перезапуска сервиса.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
             item {
                 Button(
@@ -358,6 +373,8 @@ private fun KeyMapperContent(
     if (showServiceLogDialog) {
         ServiceLogDialog(
             logs = serviceLogs,
+            captureEnabled = serviceLogCaptureEnabled,
+            onToggleCapture = { onSetServiceLogCaptureEnabled(!serviceLogCaptureEnabled) },
             onClear = onClearServiceLog,
             onShare = onShareServiceLog,
             onClose = { showServiceLogDialog = false },
@@ -368,6 +385,8 @@ private fun KeyMapperContent(
 @Composable
 private fun ServiceLogDialog(
     logs: List<ServiceLogEntry>,
+    captureEnabled: Boolean,
+    onToggleCapture: () -> Unit,
     onClear: () -> Unit,
     onShare: () -> Unit,
     onClose: () -> Unit,
@@ -387,6 +406,9 @@ private fun ServiceLogDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    Button(onClick = onToggleCapture) {
+                        Text(if (captureEnabled) "Выключить лог" else "Включить лог")
+                    }
                     Button(onClick = onClear) { Text("Очистить") }
                     Button(onClick = onShare) { Text("Поделиться") }
                     OutlinedButton(onClick = onClose) { Text("Закрыть") }
@@ -665,9 +687,14 @@ private fun KeyMapperScreenPreview() {
             state = previewState,
             serviceLogs = listOf(
                 ServiceLogEntry("12:00:00.100", "Кнопка MODE нажата: события нет"),
-                ServiceLogEntry("12:00:01.540", "Кнопка Громкость + (короткое): выполнено Медиа: следующий трек"),
+                ServiceLogEntry(
+                    "12:00:01.540",
+                    "Кнопка Громкость + (короткое): выполнено Медиа: следующий трек"
+                ),
             ),
             onSetServiceEnabled = {},
+            quietMode = false,
+            onSetQuietMode = {},
             onRestoreStockKeys = {},
             onSetAction = { _, _, _ -> },
             onSetActionTargetApp = { _, _, _ -> },
@@ -678,6 +705,7 @@ private fun KeyMapperScreenPreview() {
             onSetServiceLogCaptureEnabled = {},
             onClearServiceLog = {},
             onShareServiceLog = {},
+            serviceLogCaptureEnabled = false,
         )
     }
 
@@ -694,8 +722,13 @@ private fun ServiceLogDialogPreview() {
                     "12:00:01.540",
                     "Button MODE pressed: no event (no remap)"
                 ),
-                ServiceLogEntry("12:00:03.220", "Button Volume+ (short press): executed MEDIA_NEXT"),
+                ServiceLogEntry(
+                    "12:00:03.220",
+                    "Button Volume+ (short press): executed MEDIA_NEXT"
+                ),
             ),
+            captureEnabled = true,
+            onToggleCapture = {},
             onClear = {},
             onShare = {},
             onClose = {},

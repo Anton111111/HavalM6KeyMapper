@@ -3,10 +3,12 @@ package com.anton111111.haval.m6.keymapper
 import android.app.Application
 import android.content.Context
 import androidx.core.content.edit
+import com.anton111111.haval.m6.keymapper.service.ServiceEventLogStore
 
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        ServiceEventLogStore.initialize(applicationContext)
         installCrashCapture(applicationContext)
     }
 

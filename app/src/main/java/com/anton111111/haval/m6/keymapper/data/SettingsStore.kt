@@ -14,6 +14,8 @@ class SettingsStore(private val context: Context) {
     val settings: Flow<MapperSettings> = context.settingsDataStore.data.map { preferences ->
         MapperSettings(
             serviceEnabled = preferences[ENABLED_KEY] ?: false,
+            logCaptureEnabled = preferences[LOG_CAPTURE_ENABLED_KEY] ?: false,
+            quietMode = preferences[QUIET_MODE_KEY] ?: false,
             rules = decodeRules(preferences[RULES_KEY]),
         )
     }
@@ -52,8 +54,18 @@ class SettingsStore(private val context: Context) {
         context.settingsDataStore.edit { it[ENABLED_KEY] = enabled }
     }
 
+    suspend fun setLogCaptureEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[LOG_CAPTURE_ENABLED_KEY] = enabled }
+    }
+
+    suspend fun setQuietMode(enabled: Boolean) {
+        context.settingsDataStore.edit { it[QUIET_MODE_KEY] = enabled }
+    }
+
     private companion object {
         val ENABLED_KEY = booleanPreferencesKey("service_enabled")
+        val LOG_CAPTURE_ENABLED_KEY = booleanPreferencesKey("service_log_capture_enabled")
+        val QUIET_MODE_KEY = booleanPreferencesKey("quiet_mode")
         val RULES_KEY = stringPreferencesKey("button_rules")
     }
 }

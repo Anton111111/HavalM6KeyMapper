@@ -80,6 +80,8 @@ data class ButtonRule(
 
 data class MapperSettings(
     val serviceEnabled: Boolean = false,
+    val logCaptureEnabled: Boolean = false,
+    val quietMode: Boolean = false,
     val rules: Map<Int, ButtonRule> = emptyMap(),
 )
 

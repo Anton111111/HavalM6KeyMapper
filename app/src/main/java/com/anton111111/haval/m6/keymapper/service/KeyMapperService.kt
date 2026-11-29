@@ -15,6 +15,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import android.view.KeyEvent
+import android.widget.Toast
 import com.adayo.mcucommproxy.IMcuCommCallback
 import com.adayo.mcucommproxy.McuCommManager
 import com.anton111111.haval.m6.keymapper.MainActivity
@@ -59,6 +60,8 @@ class KeyMapperService : Service() {
     @Volatile private var applyQueued = false
     @Volatile private var lastAppliedSignature: String? = null
     @Volatile private var applyRetryAttempt = 0
+    @Volatile private var startupToastShown = false
+    @Volatile private var filterLevelInitializedOnBinder = false
 
 
     private val mcuCallback = object : IMcuCommCallback {
@@ -75,6 +78,7 @@ class KeyMapperService : Service() {
     private val keyConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             keyServiceBinder = service
+            filterLevelInitializedOnBinder = false
             setStatus("OEM-служба кнопок подключена; ожидание MCU и настроек")
             applyCurrentConfiguration(APPLY_DEBOUNCE_AFTER_REBIND_MS, "service connected")
         }
@@ -82,12 +86,14 @@ class KeyMapperService : Service() {
         override fun onServiceDisconnected(name: ComponentName?) {
             keyServiceBinder = null
             filterApplied = false
+            filterLevelInitializedOnBinder = false
             setStatus("Соединение с OEM-службой кнопок потеряно")
         }
 
         override fun onBindingDied(name: ComponentName?) {
             keyServiceBinder = null
             filterApplied = false
+            filterLevelInitializedOnBinder = false
             setStatus("OEM-служба кнопок завершилась; выполняется повторное подключение")
             if (bound) runCatching { unbindService(this) }
             bound = false
@@ -95,6 +101,9 @@ class KeyMapperService : Service() {
         }
 
         override fun onNullBinding(name: ComponentName?) {
+            keyServiceBinder = null
+            filterApplied = false
+            filterLevelInitializedOnBinder = false
             if (bound) runCatching { unbindService(this) }
             bound = false
             setStatus("OEM-служба кнопок вернула пустое соединение")
@@ -104,26 +113,36 @@ class KeyMapperService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ServiceEventLogStore.initialize(applicationContext)
+        ServiceEventLogStore.add("Service: onCreate")
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification("Запуск переназначения"))
         setStatus("Запуск переназначения кнопок")
         scope.launch {
             store.settings.collect { newSettings ->
                 settings = newSettings
+                ServiceEventLogStore.setCaptureEnabled(applicationContext, newSettings.logCaptureEnabled)
+                ServiceEventLogStore.add(
+                    "Settings updated: enabled=${newSettings.serviceEnabled}, rules=${newSettings.rules.size}, quiet=${newSettings.quietMode}"
+                )
                 applyCurrentConfiguration(APPLY_DEBOUNCE_SETTINGS_MS, "settings changed")
             }
         }
         startHealthCheckLoop()
         worker.execute {
             try {
+                ServiceEventLogStore.add("Startup: loading OEM key catalog")
                 catalog = OemKeyCatalogLoader.load(this)
+                ServiceEventLogStore.add("Startup: OEM key catalog loaded, buttons=${catalog?.buttons?.size ?: 0}")
             } catch (exception: Throwable) {
                 Log.e(TAG, "Failed loading OEM key catalog", exception)
                 rememberFailure("Не удалось прочитать конфигурацию OEM-кнопок", exception)
                 setStatus("Не удалось прочитать конфигурацию OEM-кнопок: ${exception.message}")
             }
             try {
+                ServiceEventLogStore.add("Startup: connecting MCU")
                 connectMcu()
+                ServiceEventLogStore.add("Startup: MCU connected")
             } catch (exception: Throwable) {
                 Log.e(TAG, "Failed connecting to MCU", exception)
                 rememberFailure("MCU недоступен", exception)
@@ -135,6 +154,7 @@ class KeyMapperService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ServiceEventLogStore.add("Service: onStartCommand action=${intent?.action ?: "default"}")
         when (intent?.action) {
             ACTION_RESTORE, ACTION_STOP_AND_RESTORE -> {
                 stopAfterRestore = true
@@ -237,16 +257,43 @@ class KeyMapperService : Service() {
 
     private fun executeApply(reason: String) {
         val currentCatalog = catalog
-        val shouldRestore = restorePending || !settings.serviceEnabled ||
-            (recoveryPending() && (!mcuReady || currentCatalog == null))
+        val recoveryMarkerPending = recoveryPending()
+        ServiceEventLogStore.add(
+            "Apply started: reason=$reason, enabled=${settings.serviceEnabled}, rules=${settings.rules.size}, mcuReady=$mcuReady, recoveryPending=$recoveryMarkerPending, restorePending=$restorePending"
+        )
+        val shouldRestore = restorePending || !settings.serviceEnabled
 
         if (shouldRestore) {
             val signature = "RESTORE"
             if (lastAppliedSignature == signature && !restorePending) return
             applyWithRetry(signature, reason) { activeBinder ->
-                if (filterApplied || recoveryPending()) {
+                var restored = false
+                if (filterApplied && filterLevelInitializedOnBinder) {
+                    ServiceEventLogStore.add("Applying OEM restore via transaction code 6")
                     KeyServiceClient.restore(activeBinder)
                     filterApplied = false
+                    restored = true
+                } else if (filterApplied) {
+                    ServiceEventLogStore.add(
+                        "Skipping OEM restore: binder level is not initialized in this process"
+                    )
+                    filterApplied = false
+                } else if (recoveryMarkerPending) {
+                    if (currentCatalog != null) {
+                        val fullWhitelist = currentCatalog.allButtonNames.toTypedArray()
+                        ServiceEventLogStore.add(
+                            "Recovery marker found; applying full OEM whitelist (${fullWhitelist.size} keys)"
+                        )
+                        KeyServiceClient.disable(activeBinder, fullWhitelist)
+                        filterLevelInitializedOnBinder = true
+                        restored = true
+                    } else {
+                        ServiceEventLogStore.add(
+                            "Recovery marker found; restore deferred until OEM catalog is loaded"
+                        )
+                    }
+                }
+                if (restored) {
                     clearRecoveryPending()
                     setStatus("Штатная обработка OEM-кнопок восстановлена")
                 } else {
@@ -275,9 +322,27 @@ class KeyMapperService : Service() {
             val signature = "RESTORE"
             if (lastAppliedSignature == signature && !recoveryPending()) return
             applyWithRetry(signature, reason) { activeBinder ->
-                if (filterApplied || recoveryPending()) {
+                var restored = false
+                if (filterApplied && filterLevelInitializedOnBinder) {
+                    ServiceEventLogStore.add("No remaps configured; restoring OEM handling")
                     KeyServiceClient.restore(activeBinder)
                     filterApplied = false
+                    restored = true
+                } else if (filterApplied) {
+                    ServiceEventLogStore.add(
+                        "Skipping OEM restore for empty rules: binder level is not initialized in this process"
+                    )
+                    filterApplied = false
+                } else if (recoveryPending()) {
+                    val fullWhitelist = currentCatalog.allButtonNames.toTypedArray()
+                    ServiceEventLogStore.add(
+                        "No remaps configured; clearing recovery marker via full whitelist (${fullWhitelist.size} keys)"
+                    )
+                    KeyServiceClient.disable(activeBinder, fullWhitelist)
+                    filterLevelInitializedOnBinder = true
+                    restored = true
+                }
+                if (restored) {
                     clearRecoveryPending()
                 }
                 setStatus("Служба активна; переопределённых кнопок пока нет")
@@ -290,15 +355,25 @@ class KeyMapperService : Service() {
         if (lastAppliedSignature == signature && filterApplied && !recoveryPending()) return
         applyWithRetry(signature, reason) { activeBinder ->
             val signatureChanged = lastAppliedSignature != signature
-            if (signatureChanged && (filterApplied || recoveryPending())) {
+            if (signatureChanged && filterApplied && filterLevelInitializedOnBinder) {
+                ServiceEventLogStore.add("Whitelist changed; restoring before apply")
                 KeyServiceClient.restore(activeBinder)
                 filterApplied = false
                 clearRecoveryPending()
+            } else if (signatureChanged && filterApplied) {
+                ServiceEventLogStore.add(
+                    "Whitelist changed; skipping restore because binder level is not initialized in this process"
+                )
+                filterApplied = false
+                if (recoveryPending()) clearRecoveryPending()
             }
             persistRecoveryPending()
+            ServiceEventLogStore.add("Applying OEM whitelist; remapped buttons=${rules.size}, whitelist=${whitelist.size}")
             KeyServiceClient.disable(activeBinder, whitelist)
+            filterLevelInitializedOnBinder = true
             filterApplied = true
             setStatus("Переназначение активно; фильтруется кнопок: "+rules.size)
+            maybeShowStartupToast(rules.size)
         }
     }
 
@@ -322,6 +397,9 @@ class KeyMapperService : Service() {
             } catch (exception: Throwable) {
                 Log.e(TAG, "Failed applying OEM key filter", exception)
                 rememberFailure("Ошибка применения фильтра OEM-кнопок", exception)
+                ServiceEventLogStore.add(
+                    "Apply failed: attempt=${attempt + 1}, reason=${exception.message ?: exception::class.java.simpleName}"
+                )
                 if (attempt >= MAX_APPLY_RETRIES - 1) {
                     applyRetryAttempt = 0
                     runCatching {
@@ -354,6 +432,7 @@ class KeyMapperService : Service() {
             }
             keyServiceBinder = null
             filterApplied = false
+            filterLevelInitializedOnBinder = false
             rebindKeyService()
         }
     }
@@ -570,9 +649,21 @@ class KeyMapperService : Service() {
     }
 
     private fun setStatus(message: String) {
-        ServiceEventLogStore.add("Service status updated")
+        ServiceEventLogStore.add("Status: $message")
         getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putString(STATUS, message).apply()
         handler.post { notificationManager()?.notify(NOTIFICATION_ID, buildNotification(message)) }
+    }
+
+    private fun maybeShowStartupToast(remappedCount: Int) {
+        if (startupToastShown || settings.quietMode) return
+        startupToastShown = true
+        handler.post {
+            Toast.makeText(
+                applicationContext,
+                "Сервис запущен, переопределено кнопок: $remappedCount",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     private fun packetStatusName(status: Int): String = when (status) {
@@ -649,7 +740,7 @@ class KeyMapperService : Service() {
         private const val APPLY_DEBOUNCE_AFTER_REBIND_MS = 1_000L
         private const val APPLY_DEBOUNCE_SETTINGS_MS = 150L
         private const val HEALTH_CHECK_INITIAL_DELAY_MS = 3_000L
-        private const val HEALTH_CHECK_INTERVAL_MS = 5_000L
+        private const val HEALTH_CHECK_INTERVAL_MS = 15_000L
         private const val MAX_APPLY_RETRIES = 4
         private val APPLY_RETRY_BACKOFF_MS = longArrayOf(200L, 500L, 1_000L, 2_000L)
     }

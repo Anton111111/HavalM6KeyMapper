@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.anton111111.haval.m6.keymapper.service.ServiceEventLogStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,6 +22,7 @@ class KeyMapperViewModel(application: Application) : AndroidViewModel(applicatio
     private var catalog: OemKeyCatalog? = null
 
     init {
+        ServiceEventLogStore.initialize(getApplication())
         val lastCrash = getApplication<Application>()
             .getSharedPreferences("runtime", 0)
             .getString("last_java_crash", null)
@@ -36,6 +38,10 @@ class KeyMapperViewModel(application: Application) : AndroidViewModel(applicatio
                     loadLaunchableApps()
                 }
                 store.settings.collect { settings ->
+                    ServiceEventLogStore.setCaptureEnabled(
+                        getApplication(),
+                        settings.logCaptureEnabled
+                    )
                     val current = mutableState.value
                     mutableState.value = current.copy(
                         definitions = visibleKeys(catalog!!.buttons, settings),
@@ -104,6 +110,26 @@ class KeyMapperViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun restoreStockKeys() {
         setServiceEnabled(false)
+    }
+
+    fun setServiceLogCaptureEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                store.setLogCaptureEnabled(enabled)
+            } catch (exception: Exception) {
+                setError("Не удалось изменить логирование сервиса: ${exception.message}")
+            }
+        }
+    }
+
+    fun setQuietMode(enabled: Boolean) {
+        viewModelScope.launch {
+            try {
+                store.setQuietMode(enabled)
+            } catch (exception: Exception) {
+                setError("Не удалось изменить тихий режим: ${exception.message}")
+            }
+        }
     }
 
     private fun setError(message: String) {
