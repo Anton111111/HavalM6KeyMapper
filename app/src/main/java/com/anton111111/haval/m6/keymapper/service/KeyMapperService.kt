@@ -114,13 +114,16 @@ class KeyMapperService : Service() {
     override fun onCreate() {
         super.onCreate()
         ServiceEventLogStore.initialize(applicationContext)
-        ServiceEventLogStore.add("Service: onCreate")
+        ServiceEventLogStore.add(
+            "Service: onCreate version=${appVersionLabel()}"
+        )
         createNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification("Запуск переназначения"))
         setStatus("Запуск переназначения кнопок")
         scope.launch {
             store.settings.collect { newSettings ->
                 settings = newSettings
+                BootStartupState.setServiceEnabled(applicationContext, newSettings.serviceEnabled)
                 ServiceEventLogStore.setCaptureEnabled(applicationContext, newSettings.logCaptureEnabled)
                 ServiceEventLogStore.add(
                     "Settings updated: enabled=${newSettings.serviceEnabled}, rules=${newSettings.rules.size}, quiet=${newSettings.quietMode}"
@@ -682,6 +685,14 @@ class KeyMapperService : Service() {
             append(throwable.stackTraceToString())
         }
         getSharedPreferences(PREFERENCES, MODE_PRIVATE).edit().putString(LAST_JAVA_CRASH, details).apply()
+    }
+
+    private fun appVersionLabel(): String {
+        val packageInfo = packageManager.getPackageInfo(packageName, 0)
+        val versionName = packageInfo.versionName ?: "unknown"
+        @Suppress("DEPRECATION")
+        val versionCode = packageInfo.longVersionCode
+        return "$versionName($versionCode)"
     }
 
     private fun createNotificationChannel() {

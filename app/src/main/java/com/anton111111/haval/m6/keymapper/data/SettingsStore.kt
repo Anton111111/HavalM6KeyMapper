@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.anton111111.haval.m6.keymapper.service.BootStartupState
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -52,6 +53,7 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setServiceEnabled(enabled: Boolean) {
         context.settingsDataStore.edit { it[ENABLED_KEY] = enabled }
+        BootStartupState.setServiceEnabled(context, enabled)
     }
 
     suspend fun setLogCaptureEnabled(enabled: Boolean) {

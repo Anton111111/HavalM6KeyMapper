@@ -1,13 +1,16 @@
 package com.anton111111.haval.m6.keymapper.data
 
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.anton111111.haval.m6.keymapper.service.KeyMapperService
 import com.anton111111.haval.m6.keymapper.service.ServiceEventLogStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +23,7 @@ class KeyMapperViewModel(application: Application) : AndroidViewModel(applicatio
     private val mutableState = MutableStateFlow(MapperUiState())
     val state: StateFlow<MapperUiState> = mutableState.asStateFlow()
     private var catalog: OemKeyCatalog? = null
+    private var startupDiagnosticLogged = false
 
     init {
         ServiceEventLogStore.initialize(getApplication())
@@ -42,6 +46,7 @@ class KeyMapperViewModel(application: Application) : AndroidViewModel(applicatio
                         getApplication(),
                         settings.logCaptureEnabled
                     )
+                    maybeLogAppStartup(settings)
                     val current = mutableState.value
                     mutableState.value = current.copy(
                         definitions = visibleKeys(catalog!!.buttons, settings),
@@ -139,6 +144,39 @@ class KeyMapperViewModel(application: Application) : AndroidViewModel(applicatio
     private fun serviceStatus(): String =
         getApplication<Application>().getSharedPreferences("runtime", 0)
             .getString("status", "Служба ещё не запускалась") ?: "Нет статуса"
+
+    private fun maybeLogAppStartup(settings: MapperSettings) {
+        if (startupDiagnosticLogged) return
+        startupDiagnosticLogged = true
+        val context = getApplication<Application>()
+        val runningBefore = isServiceRunning(context)
+        ServiceEventLogStore.add(
+            "App start: version=${appVersionLabel(context)}, enabled=${settings.serviceEnabled}, running=$runningBefore"
+        )
+        if (!settings.serviceEnabled || runningBefore) return
+        ServiceEventLogStore.add("App start: service enabled but not running; requesting start")
+        context.startForegroundService(Intent(context, KeyMapperService::class.java))
+        viewModelScope.launch {
+            delay(1500)
+            ServiceEventLogStore.add("App start: post-start running=${isServiceRunning(context)}")
+        }
+    }
+
+    private fun isServiceRunning(context: Application): Boolean {
+        val activityManager = context.getSystemService(ActivityManager::class.java) ?: return false
+        @Suppress("DEPRECATION")
+        return activityManager.getRunningServices(Int.MAX_VALUE).any {
+            it.service.className == KeyMapperService::class.java.name
+        }
+    }
+
+    private fun appVersionLabel(context: Application): String {
+        val packageInfo = context.packageManager.getPackageInfo(context.packageName, 0)
+        val versionName = packageInfo.versionName ?: "unknown"
+        @Suppress("DEPRECATION")
+        val versionCode = packageInfo.longVersionCode
+        return "$versionName($versionCode)"
+    }
 
     private fun visibleKeys(
         buttons: List<ButtonDefinition>,
