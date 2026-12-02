@@ -219,7 +219,7 @@ private fun KeyMapperContent(
                 AuthorInfoBlock()
             }
             item {
-                Row (verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         modifier = Modifier.weight(1f),
                         color = HavalColorSuccess,
@@ -443,15 +443,25 @@ private fun ButtonCard(
 ) {
     val hasOverride = rule.overridesStock()
     val supportsLongPress = button.value !in SINGLE_EVENT_BUTTON_KEYS
+    val shortAppMissing =
+        rule.shortAction.requiresAppSelection() && rule.shortAppPackage.isNullOrBlank()
+    val longAppMissing = supportsLongPress &&
+            rule.longAction.requiresAppSelection() &&
+            rule.longAppPackage.isNullOrBlank()
+    val appSelectionMissing = shortAppMissing || longAppMissing
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
-            containerColor = if (hasOverride) {
+            containerColor = if (appSelectionMissing) {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.6f)
+            } else if (hasOverride) {
                 MaterialTheme.colorScheme.primary
             } else {
                 MaterialTheme.colorScheme.surfaceVariant
             },
-            contentColor = if (hasOverride) {
+            contentColor = if (appSelectionMissing) {
+                MaterialTheme.colorScheme.onError
+            } else if (hasOverride) {
                 MaterialTheme.colorScheme.onPrimary
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
@@ -493,6 +503,12 @@ private fun ButtonCard(
                 Text("Для этой кнопки доступно только SINGLE-событие")
             }
             if (rule.shortAction.requiresAppSelection()) {
+                if (shortAppMissing) {
+                    Text(
+                        "Требуется выбрать приложение для короткого нажатия!",
+                        color = MaterialTheme.colorScheme.onError,
+                    )
+                }
                 AppDropdown(
                     label = "Приложение для короткого",
                     selectedPackage = rule.shortAppPackage,
@@ -501,6 +517,12 @@ private fun ButtonCard(
                 )
             }
             if (supportsLongPress && rule.longAction.requiresAppSelection()) {
+                if (longAppMissing) {
+                    Text(
+                        "Требуется выбрать приложение для длинного нажатия",
+                        color = MaterialTheme.colorScheme.onError,
+                    )
+                }
                 AppDropdown(
                     label = "Приложение для длинного",
                     selectedPackage = rule.longAppPackage,
@@ -570,7 +592,10 @@ private fun AppDropdown(
         ?: selectedPackage
         ?: "Не выбрано"
     Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Text(label, color = HavalColorAccentCyan)
             OutlinedButton(onClick = { expanded = true }) {
                 Text(selectedTitle)
@@ -639,7 +664,7 @@ private fun RowScope.ActionDropdown(
 }
 
 
-@Preview(name = "KeyMapper landscape", showBackground = true, widthDp = 960, heightDp = 960)
+@Preview(name = "KeyMapper landscape", showBackground = true, widthDp = 960, heightDp = 1960)
 @Composable
 private fun KeyMapperScreenPreview() {
     val previewButtons = listOf(
@@ -652,9 +677,8 @@ private fun KeyMapperScreenPreview() {
         0x51 to ButtonRule(
             value = 0x51,
             shortAction = KeyAction.APP_LAUNCH,
-            longAction = KeyAction.APP_LAUNCH,
+            longAction = KeyAction.DEFAULT,
             shortAppPackage = "ru.yandex.yandexmaps",
-            longAppPackage = "ru.yandex.yandexnavi",
         ),
         0x52 to ButtonRule(
             value = 0x52,
@@ -665,6 +689,10 @@ private fun KeyMapperScreenPreview() {
             value = 0x13,
             shortAction = KeyAction.MEDIA_NEXT,
             longAction = KeyAction.DEFAULT,
+        ),
+        0x21 to ButtonRule(
+            value = 0x21,
+            shortAction = KeyAction.APP_LAUNCH,
         ),
     )
     val previewApps = listOf(

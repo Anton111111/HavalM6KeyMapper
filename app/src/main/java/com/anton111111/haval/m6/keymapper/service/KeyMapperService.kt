@@ -545,7 +545,16 @@ class KeyMapperService : Service() {
                     KeyAction.MEDIA_NEXT -> dispatchMediaAction(MediaAction.NEXT)
                     KeyAction.MEDIA_PREVIOUS -> dispatchMediaAction(MediaAction.PREVIOUS)
                     KeyAction.MEDIA_PLAY_PAUSE -> dispatchMediaAction(MediaAction.PLAY_PAUSE)
-                    KeyAction.APP_LAUNCH -> launchApp(requireSelectedApp(rule, longPress, action))
+                    KeyAction.APP_LAUNCH -> {
+                        val appPackage = rule.appPackage(longPress)
+                        if (appPackage.isNullOrBlank()) {
+                            ServiceEventLogStore.add(
+                                "Button $buttonTitle ($pressType): app launch skipped; app not selected"
+                            )
+                            return@execute
+                        }
+                        launchApp(appPackage)
+                    }
                     KeyAction.DEFAULT, KeyAction.DISABLE -> Unit
                 }
                 ServiceEventLogStore.add("Button $buttonTitle ($pressType): executed ${action.name}")
@@ -619,12 +628,6 @@ class KeyMapperService : Service() {
             null,
             null,
         )
-    }
-
-    private fun requireSelectedApp(rule: ButtonRule, longPress: Boolean, action: KeyAction): String {
-        val appPackage = rule.appPackage(longPress)
-        check(!appPackage.isNullOrBlank()) { "Для действия «${action.title}» не выбрано приложение" }
-        return appPackage
     }
 
     private fun launchApp(appPackage: String) {

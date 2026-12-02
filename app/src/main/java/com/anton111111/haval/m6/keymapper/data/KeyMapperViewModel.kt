@@ -27,10 +27,11 @@ class KeyMapperViewModel(application: Application) : AndroidViewModel(applicatio
 
     init {
         ServiceEventLogStore.initialize(getApplication())
-        val lastCrash = getApplication<Application>()
-            .getSharedPreferences("runtime", 0)
-            .getString("last_java_crash", null)
-        if (!lastCrash.isNullOrBlank()) {
+        val runtimePreferences = getApplication<Application>().getSharedPreferences("runtime", 0)
+        val lastCrash = runtimePreferences.getString("last_java_crash", null)
+        if (lastCrash?.contains(MISSING_APP_SELECTION_FAILURE) == true) {
+            runtimePreferences.edit { remove("last_java_crash") }
+        } else if (!lastCrash.isNullOrBlank()) {
             mutableState.value = mutableState.value.copy(lastCrash = lastCrash)
         }
         viewModelScope.launch {
@@ -207,6 +208,9 @@ class KeyMapperViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private companion object {
+        const val MISSING_APP_SELECTION_FAILURE =
+            "java.lang.IllegalStateException: Для действия «Приложение: запустить» не выбрано приложение"
+
         val DEFAULT_WHEEL_KEYS = setOf(
             0x05, 0x06, 0x21,
             0x60, 0x61, 0x62, 0x63, 0x78, 0x79,
