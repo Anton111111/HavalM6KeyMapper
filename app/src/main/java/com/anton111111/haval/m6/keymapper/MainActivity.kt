@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -218,7 +219,7 @@ private fun KeyMapperContent(
                 AuthorInfoBlock()
             }
             item {
-                Row {
+                Row (verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         modifier = Modifier.weight(1f),
                         color = HavalColorSuccess,
@@ -230,7 +231,8 @@ private fun KeyMapperContent(
                     ) {
                         Icon(
                             imageVector = Icons.Default.ViewTimeline,
-                            contentDescription = null
+                            contentDescription = null,
+                            modifier = Modifier.size(32.dp)
                         )
                     }
                 }
