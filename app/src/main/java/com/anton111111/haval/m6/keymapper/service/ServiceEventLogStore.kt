@@ -57,7 +57,9 @@ object ServiceEventLogStore {
             timestamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault()).format(Date()),
             event = event,
         )
-        mutableLogs.value = (mutableLogs.value + entry).takeLast(MAX_LOG_MESSAGES)
+        synchronized(this) {
+            mutableLogs.value = (mutableLogs.value + entry).takeLast(MAX_LOG_MESSAGES)
+        }
         persistLogs()
     }
 

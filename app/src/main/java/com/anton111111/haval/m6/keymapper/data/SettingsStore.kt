@@ -21,32 +21,32 @@ class SettingsStore(private val context: Context) {
         )
     }
 
-    suspend fun resetRule(value: Int) {
-        context.settingsDataStore.edit { preferences ->
-            val rules = decodeRules(preferences[RULES_KEY]).toMutableMap()
-            rules.remove(value)
-            preferences[RULES_KEY] = encodeRules(rules)
+    suspend fun setRemapEnabled(button: ButtonDefinition, enabled: Boolean) {
+        updateRule(button.value) { current ->
+            when {
+                current != null -> current.copy(enabled = enabled)
+                enabled -> initialRule(button)
+                else -> null
+            }
         }
     }
 
     suspend fun updateAction(value: Int, longPress: Boolean, action: KeyAction) {
-        context.settingsDataStore.edit { preferences ->
-            val rules = decodeRules(preferences[RULES_KEY]).toMutableMap()
-            val current = rules[value] ?: ButtonRule(value)
-            val updated = current.withAction(longPress, action)
-            if (updated.overridesStock()) rules[value] = updated
-            else rules.remove(value)
-            preferences[RULES_KEY] = encodeRules(rules)
+        updateRule(value) { it?.withAction(longPress, action) }
+    }
+
+    /** Saves the app launch action together with its app, so it never exists without one. */
+    suspend fun setAppLaunch(value: Int, longPress: Boolean, packageName: String) {
+        updateRule(value) {
+            it?.withAction(longPress, KeyAction.APP_LAUNCH)?.withTargetApp(longPress, packageName)
         }
     }
 
-    suspend fun updateActionTargetApp(value: Int, longPress: Boolean, packageName: String?) {
+    private suspend fun updateRule(value: Int, transform: (ButtonRule?) -> ButtonRule?) {
         context.settingsDataStore.edit { preferences ->
             val rules = decodeRules(preferences[RULES_KEY]).toMutableMap()
-            val current = rules[value] ?: ButtonRule(value)
-            val updated = current.withTargetApp(longPress, packageName)
-            if (updated.overridesStock()) rules[value] = updated
-            else rules.remove(value)
+            val updated = transform(rules[value])
+            if (updated != null) rules[value] = updated else rules.remove(value)
             preferences[RULES_KEY] = encodeRules(rules)
         }
     }

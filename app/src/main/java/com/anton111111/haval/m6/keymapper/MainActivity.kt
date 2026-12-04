@@ -13,11 +13,13 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,10 +38,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -144,14 +147,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private val HIDDEN_ACTIONS = setOf(
-    KeyAction.MEDIA_NEXT,
-    KeyAction.MEDIA_PREVIOUS,
-    KeyAction.MEDIA_PLAY_PAUSE,
-)
-
-private val VISIBLE_ACTIONS = KeyAction.entries.filterNot { it in HIDDEN_ACTIONS }
-
 @Composable
 private fun KeyMapperScreen(viewModel: KeyMapperViewModel) {
     val state by viewModel.state.collectAsState()
@@ -166,14 +161,8 @@ private fun KeyMapperScreen(viewModel: KeyMapperViewModel) {
         onSetQuietMode = viewModel::setQuietMode,
         onRestoreStockKeys = viewModel::restoreStockKeys,
         onSetAction = { value, long, action -> viewModel.setAction(value, long, action) },
-        onSetActionTargetApp = { value, long, packageName ->
-            viewModel.setActionTargetApp(
-                value,
-                long,
-                packageName
-            )
-        },
-        onResetRule = viewModel::resetRule,
+        onSetAppLaunch = viewModel::setAppLaunch,
+        onSetRemapEnabled = viewModel::setRemapEnabled,
         onClearLastCrash = viewModel::clearLastCrash,
         onShareCrash = { crash -> activity?.shareCrash(crash) },
         onSaveCrash = { crash -> activity?.saveCrash(crash) },
@@ -193,8 +182,8 @@ private fun KeyMapperContent(
     onSetQuietMode: (Boolean) -> Unit,
     onRestoreStockKeys: () -> Unit,
     onSetAction: (Int, Boolean, KeyAction) -> Unit,
-    onSetActionTargetApp: (Int, Boolean, String?) -> Unit,
-    onResetRule: (Int) -> Unit,
+    onSetAppLaunch: (Int, Boolean, String) -> Unit,
+    onSetRemapEnabled: (ButtonDefinition, Boolean) -> Unit,
     onClearLastCrash: () -> Unit,
     onShareCrash: (String) -> Unit,
     onSaveCrash: (String) -> Unit,
@@ -289,17 +278,18 @@ private fun KeyMapperContent(
             }
             item {
                 Text(
-                    "Включите «Фоновое переназначение», затем выберите действия для 1-го " +
-                            "и 2-го нажатия в нужной кнопке. Если задано хотя бы одно действие, " +
-                            "штатная обработка этой кнопки блокируется. Чтобы вернуть поведение " +
-                            "с завода, сбросьте правило кнопки или нажмите «Восстановить штатные кнопки и выключить».",
+                    "Включите «Фоновое переназначение», затем в карточке нужной кнопки включите " +
+                            "«Переназначить» и выберите действия для короткого и длинного нажатия. " +
+                            "Пока переназначение кнопки включено, её штатная функция отключена " +
+                            "для обоих видов нажатия. Чтобы вернуть заводское поведение, выключите " +
+                            "«Переназначить» в карточке кнопки или нажмите «Восстановить штатные кнопки и выключить».",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Фоновое переназначение", Modifier.weight(1f))
-                    Switch(
+                    HavalSwitch(
                         checked = state.settings.serviceEnabled,
                         onCheckedChange = onSetServiceEnabled,
                         enabled = !state.loading,
@@ -309,7 +299,7 @@ private fun KeyMapperContent(
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Тихий режим (без Toast)", Modifier.weight(1f))
-                    Switch(
+                    HavalSwitch(
                         checked = quietMode,
                         onCheckedChange = onSetQuietMode,
                         enabled = !state.loading,
@@ -338,10 +328,10 @@ private fun KeyMapperContent(
                     rule = state.settings.rules[button.value] ?: ButtonRule(button.value),
                     launchableApps = state.launchableApps,
                     onAction = { long, action -> onSetAction(button.value, long, action) },
-                    onActionTargetApp = { long, packageName ->
-                        onSetActionTargetApp(button.value, long, packageName)
+                    onAppLaunch = { long, packageName ->
+                        onSetAppLaunch(button.value, long, packageName)
                     },
-                    onReset = { onResetRule(button.value) },
+                    onRemapEnabled = { onSetRemapEnabled(button, it) },
                 )
             }
         }
@@ -418,8 +408,13 @@ private fun ServiceLogDialog(
                 if (logs.isEmpty()) {
                     Text("Лог пока пуст")
                 } else {
+                    val listState = rememberLazyListState()
+                    LaunchedEffect(logs.size) {
+                        listState.scrollToItem(logs.lastIndex)
+                    }
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
+                        state = listState,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         items(logs) { entry ->
@@ -438,17 +433,20 @@ private fun ButtonCard(
     rule: ButtonRule,
     launchableApps: List<LaunchableApp>,
     onAction: (Boolean, KeyAction) -> Unit,
-    onActionTargetApp: (Boolean, String?) -> Unit,
-    onReset: () -> Unit,
+    onAppLaunch: (Boolean, String) -> Unit,
+    onRemapEnabled: (Boolean) -> Unit,
 ) {
     val hasOverride = rule.overridesStock()
     val supportsLongPress = button.value !in SINGLE_EVENT_BUTTON_KEYS
-    val shortAppMissing =
+    // A switched-off remap is not applied, so its incomplete settings are not an error.
+    val shortAppMissing = hasOverride &&
         rule.shortAction.requiresAppSelection() && rule.shortAppPackage.isNullOrBlank()
-    val longAppMissing = supportsLongPress &&
+    val longAppMissing = hasOverride && supportsLongPress &&
             rule.longAction.requiresAppSelection() &&
             rule.longAppPackage.isNullOrBlank()
     val appSelectionMissing = shortAppMissing || longAppMissing
+    // Press type (true = long) whose app is being picked; null while the picker is closed.
+    var appPickerFor by remember { mutableStateOf<Boolean?>(null) }
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -474,7 +472,7 @@ private fun ButtonCard(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Row {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(button.title, style = MaterialTheme.typography.titleLarge)
                     Text(
@@ -482,21 +480,29 @@ private fun ButtonCard(
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
-                if (hasOverride) {
-                    Button(
-                        onClick = onReset,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.tertiary,
-                            contentColor = MaterialTheme.colorScheme.onTertiary,
-                        ),
-                    ) { Text("Сбросить настройки этой кнопки") }
-                }
+                Text("Переназначить", Modifier.padding(end = 8.dp))
+                HavalSwitch(checked = hasOverride, onCheckedChange = onRemapEnabled)
             }
+            if (!hasOverride) return@Column
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionDropdown("Короткое:", rule.shortAction) { onAction(false, it) }
+            Text(
                 if (supportsLongPress) {
-                    ActionDropdown("Длинное:", rule.longAction) { onAction(true, it) }
+                    "Штатная функция кнопки отключена для обоих видов нажатия. " +
+                            "Чтобы вернуть её, выключите переназначение."
+                } else {
+                    "Штатная функция кнопки отключена. Чтобы вернуть её, выключите переназначение."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            // «Запуск приложения» сохраняется только вместе с выбранным приложением: до выбора
+            // в пикере действие не меняется, а закрытие пикера оставляет прежнее значение.
+            val selectAction = { long: Boolean, action: KeyAction ->
+                if (action.requiresAppSelection()) appPickerFor = long else onAction(long, action)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ActionDropdown("Короткое:", rule.shortAction) { selectAction(false, it) }
+                if (supportsLongPress) {
+                    ActionDropdown("Длинное:", rule.longAction) { selectAction(true, it) }
                 }
             }
             if (!supportsLongPress) {
@@ -509,11 +515,11 @@ private fun ButtonCard(
                         color = MaterialTheme.colorScheme.onError,
                     )
                 }
-                AppDropdown(
+                AppSelector(
                     label = "Приложение для короткого",
                     selectedPackage = rule.shortAppPackage,
                     apps = launchableApps,
-                    onSelected = { onActionTargetApp(false, it) },
+                    onClick = { appPickerFor = false },
                 )
             }
             if (supportsLongPress && rule.longAction.requiresAppSelection()) {
@@ -523,11 +529,23 @@ private fun ButtonCard(
                         color = MaterialTheme.colorScheme.onError,
                     )
                 }
-                AppDropdown(
+                AppSelector(
                     label = "Приложение для длинного",
                     selectedPackage = rule.longAppPackage,
                     apps = launchableApps,
-                    onSelected = { onActionTargetApp(true, it) },
+                    onClick = { appPickerFor = true },
+                )
+            }
+            appPickerFor?.let { long ->
+                AppPickerDialog(
+                    title = if (long) "Приложение для длинного нажатия" else "Приложение для короткого нажатия",
+                    selectedPackage = if (rule.action(long).requiresAppSelection()) rule.appPackage(long) else null,
+                    apps = launchableApps,
+                    onSelected = { packageName ->
+                        appPickerFor = null
+                        onAppLaunch(long, packageName)
+                    },
+                    onDismiss = { appPickerFor = null },
                 )
             }
         }
@@ -581,45 +599,69 @@ private fun AuthorInfoBlock() {
 }
 
 @Composable
-private fun AppDropdown(
+private fun AppSelector(
     label: String,
     selectedPackage: String?,
     apps: List<LaunchableApp>,
-    onSelected: (String?) -> Unit,
+    onClick: () -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
     val selectedTitle = apps.firstOrNull { it.packageName == selectedPackage }?.label
         ?: selectedPackage
         ?: "Не выбрано"
-    Column {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(label, color = HavalColorAccentCyan)
-            OutlinedButton(onClick = { expanded = true }) {
-                Text(selectedTitle)
-            }
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = { Text("Не выбрано") },
-                onClick = {
-                    expanded = false
-                    onSelected(null)
-                },
-            )
-            apps.forEach { app ->
-                DropdownMenuItem(
-                    text = { Text("${app.label} (${app.packageName})") },
-                    onClick = {
-                        expanded = false
-                        onSelected(app.packageName)
-                    },
-                )
-            }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(label, color = HavalColorAccentCyan)
+        OutlinedButton(onClick = onClick) {
+            Text(selectedTitle)
         }
     }
+}
+
+@Composable
+private fun AppPickerDialog(
+    title: String,
+    selectedPackage: String?,
+    apps: List<LaunchableApp>,
+    onSelected: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            if (apps.isEmpty()) {
+                Text("Не найдено приложений, которые можно запустить")
+            } else {
+                LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                    items(apps, key = LaunchableApp::packageName) { app ->
+                        val selected = app.packageName == selectedPackage
+                        TextButton(
+                            onClick = { onSelected(app.packageName) },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Text(
+                                    if (selected) "✓ ${app.label}" else app.label,
+                                    style = MaterialTheme.typography.titleMedium,
+                                )
+                                Text(
+                                    app.packageName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Отмена") }
+        },
+    )
 }
 
 @Composable
@@ -650,7 +692,7 @@ private fun RowScope.ActionDropdown(
             }
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            VISIBLE_ACTIONS.forEach { action ->
+            KeyAction.entries.forEach { action ->
                 DropdownMenuItem(
                     text = { Text(action.title) },
                     onClick = {
@@ -668,30 +710,41 @@ private fun RowScope.ActionDropdown(
 @Composable
 private fun KeyMapperScreenPreview() {
     val previewButtons = listOf(
+        ButtonDefinition(0x78, "K_NEXT", "Следующий трек"),
+        ButtonDefinition(0x79, "K_PREV", "Предыдущий трек"),
         ButtonDefinition(0x51, "KEY_VOL_UP", "Громкость +"),
         ButtonDefinition(0x52, "KEY_VOL_DOWN", "Громкость -"),
         ButtonDefinition(0x21, "KEY_MODE", "MODE"),
         ButtonDefinition(0x13, "K_KNOB_UP", "Крутилка +"),
     )
     val previewRules = mapOf(
+        0x78 to ButtonRule(
+            value = 0x78,
+            enabled = true,
+            shortAction = KeyAction.MEDIA_NEXT,
+            longAction = KeyAction.MEDIA_PLAY,
+        ),
         0x51 to ButtonRule(
             value = 0x51,
+            enabled = true,
             shortAction = KeyAction.APP_LAUNCH,
-            longAction = KeyAction.DEFAULT,
+            longAction = KeyAction.DISABLE,
             shortAppPackage = "ru.yandex.yandexmaps",
         ),
         0x52 to ButtonRule(
             value = 0x52,
+            enabled = true,
             shortAction = KeyAction.MEDIA_PREVIOUS,
             longAction = KeyAction.DISABLE
         ),
         0x13 to ButtonRule(
             value = 0x13,
-            shortAction = KeyAction.MEDIA_NEXT,
-            longAction = KeyAction.DEFAULT,
+            enabled = true,
+            shortAction = KeyAction.MEDIA_VOLUME_UP,
         ),
         0x21 to ButtonRule(
             value = 0x21,
+            enabled = true,
             shortAction = KeyAction.APP_LAUNCH,
         ),
     )
@@ -727,8 +780,8 @@ private fun KeyMapperScreenPreview() {
             onSetQuietMode = {},
             onRestoreStockKeys = {},
             onSetAction = { _, _, _ -> },
-            onSetActionTargetApp = { _, _, _ -> },
-            onResetRule = {},
+            onSetAppLaunch = { _, _, _ -> },
+            onSetRemapEnabled = { _, _ -> },
             onClearLastCrash = {},
             onShareCrash = {},
             onSaveCrash = {},

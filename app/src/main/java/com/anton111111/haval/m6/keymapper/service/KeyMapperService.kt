@@ -1,11 +1,11 @@
 package com.anton111111.haval.m6.keymapper.service
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -14,7 +14,6 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.Log
-import android.view.KeyEvent
 import android.widget.Toast
 import com.adayo.mcucommproxy.IMcuCommCallback
 import com.adayo.mcucommproxy.McuCommManager
@@ -53,6 +52,7 @@ class KeyMapperService : Service() {
     private val presses = mutableMapOf<Int, PressState>()
     private val pulses = mutableMapOf<String, ScheduledFuture<*>>()
     private val climateClient = HvacClient()
+    private val mediaKeys by lazy { MediaKeyDispatcher(this) }
     private val applyLock = Any()
     private var pendingApply: ScheduledFuture<*>? = null
     private var healthCheckTask: ScheduledFuture<*>? = null
@@ -126,7 +126,7 @@ class KeyMapperService : Service() {
                 BootStartupState.setServiceEnabled(applicationContext, newSettings.serviceEnabled)
                 ServiceEventLogStore.setCaptureEnabled(applicationContext, newSettings.logCaptureEnabled)
                 ServiceEventLogStore.add(
-                    "Settings updated: enabled=${newSettings.serviceEnabled}, rules=${newSettings.rules.size}, quiet=${newSettings.quietMode}"
+                    "Settings updated: enabled=${newSettings.serviceEnabled}, rules=${newSettings.rules.values.count(ButtonRule::overridesStock)}, quiet=${newSettings.quietMode}"
                 )
                 applyCurrentConfiguration(APPLY_DEBOUNCE_SETTINGS_MS, "settings changed")
             }
@@ -262,7 +262,7 @@ class KeyMapperService : Service() {
         val currentCatalog = catalog
         val recoveryMarkerPending = recoveryPending()
         ServiceEventLogStore.add(
-            "Apply started: reason=$reason, enabled=${settings.serviceEnabled}, rules=${settings.rules.size}, mcuReady=$mcuReady, recoveryPending=$recoveryMarkerPending, restorePending=$restorePending"
+            "Apply started: reason=$reason, enabled=${settings.serviceEnabled}, rules=${settings.rules.values.count(ButtonRule::overridesStock)}, mcuReady=$mcuReady, recoveryPending=$recoveryMarkerPending, restorePending=$restorePending"
         )
         val shouldRestore = restorePending || !settings.serviceEnabled
 
@@ -519,12 +519,17 @@ class KeyMapperService : Service() {
     private fun executeGesture(rule: ButtonRule, longPress: Boolean, buttonTitle: String) {
         val action = rule.action(longPress)
         val pressType = if (longPress) "long press" else "short press"
-        if (action == KeyAction.DEFAULT || action == KeyAction.DISABLE) {
+        if (action == KeyAction.DISABLE) {
             ServiceEventLogStore.add("Button $buttonTitle ($pressType): no event")
             return
         }
         worker.execute {
             try {
+                val topActivity = getTopActivityComponentName()
+                ServiceEventLogStore.add(
+                    "Button $buttonTitle ($pressType): topActivity=" +
+                        (topActivity?.flattenToShortString() ?: "unavailable")
+                )
                 when (action) {
                     KeyAction.CLIMATE_TEMP_UP -> pulseClimate("ac_temp_inc_front_b")
                     KeyAction.CLIMATE_TEMP_DOWN -> pulseClimate("ac_temp_dec_front_b")
@@ -542,9 +547,12 @@ class KeyMapperService : Service() {
                             "HVAC rejected recirculation toggle"
                         }
                     }
-                    KeyAction.MEDIA_NEXT -> dispatchMediaAction(MediaAction.NEXT)
-                    KeyAction.MEDIA_PREVIOUS -> dispatchMediaAction(MediaAction.PREVIOUS)
-                    KeyAction.MEDIA_PLAY_PAUSE -> dispatchMediaAction(MediaAction.PLAY_PAUSE)
+                    KeyAction.MEDIA_VOLUME_UP -> mediaKeys.dispatch(MediaCommand.VOLUME_UP)
+                    KeyAction.MEDIA_VOLUME_DOWN -> mediaKeys.dispatch(MediaCommand.VOLUME_DOWN)
+                    KeyAction.MEDIA_PLAY -> mediaKeys.dispatch(MediaCommand.PLAY)
+                    KeyAction.MEDIA_PAUSE -> mediaKeys.dispatch(MediaCommand.PAUSE)
+                    KeyAction.MEDIA_NEXT -> mediaKeys.dispatch(MediaCommand.NEXT)
+                    KeyAction.MEDIA_PREVIOUS -> mediaKeys.dispatch(MediaCommand.PREVIOUS)
                     KeyAction.APP_LAUNCH -> {
                         val appPackage = rule.appPackage(longPress)
                         if (appPackage.isNullOrBlank()) {
@@ -555,7 +563,7 @@ class KeyMapperService : Service() {
                         }
                         launchApp(appPackage)
                     }
-                    KeyAction.DEFAULT, KeyAction.DISABLE -> Unit
+                    KeyAction.DISABLE -> Unit
                 }
                 ServiceEventLogStore.add("Button $buttonTitle ($pressType): executed ${action.name}")
                 setStatus("Выполнено: ${action.title}")
@@ -567,6 +575,22 @@ class KeyMapperService : Service() {
                 )
                 setStatus("Ошибка действия «${action.title}»: ${exception.message}")
             }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getTopActivityComponentName(): ComponentName? {
+        val activityManager = getSystemService(ActivityManager::class.java) ?: run {
+            ServiceEventLogStore.add("Top activity lookup unavailable: ActivityManager not found")
+            return null
+        }
+        return try {
+            activityManager.getRunningTasks(1).firstOrNull()?.topActivity
+        } catch (exception: SecurityException) {
+            ServiceEventLogStore.add(
+                "Top activity lookup denied: ${exception.message ?: exception::class.java.simpleName}"
+            )
+            null
         }
     }
 
@@ -583,51 +607,6 @@ class KeyMapperService : Service() {
                 setStatus("Не удалось завершить климатическую команду $key: ${exception.message}")
             }
         }, HVAC_PULSE_MS, TimeUnit.MILLISECONDS)
-    }
-
-    private fun dispatchMediaAction(action: MediaAction) {
-        val keyCode = action.keyCode
-        val keyName = KeyEvent.keyCodeToString(keyCode)
-        val receivers = packageManager.queryBroadcastReceivers(Intent(Intent.ACTION_MEDIA_BUTTON), 0)
-        val receiverPackages = receivers
-            .mapNotNull { it.activityInfo?.packageName ?: it.resolvePackageName }
-            .distinct()
-        val receiverPreview = receiverPackages.take(4).joinToString()
-        ServiceEventLogStore.add(
-            "Media action ${action.name}: key=$keyName($keyCode), receivers=${receiverPackages.size}" +
-                if (receiverPreview.isBlank()) "" else ", top=$receiverPreview"
-        )
-        if (receiverPackages.isEmpty()) {
-            ServiceEventLogStore.add("Media action ${action.name}: no ACTION_MEDIA_BUTTON receivers")
-        }
-        dispatchMediaButton(keyCode, KeyEvent.ACTION_DOWN)
-        dispatchMediaButton(keyCode, KeyEvent.ACTION_UP)
-    }
-
-    private fun dispatchMediaButton(keyCode: Int, eventAction: Int) {
-        val phase = if (eventAction == KeyEvent.ACTION_DOWN) "DOWN" else "UP"
-        val mediaIntent = Intent(Intent.ACTION_MEDIA_BUTTON).putExtra(
-            Intent.EXTRA_KEY_EVENT,
-            KeyEvent(eventAction, keyCode)
-        )
-        sendOrderedBroadcast(
-            mediaIntent,
-            null,
-            object : BroadcastReceiver() {
-                override fun onReceive(context: Context?, intent: Intent?) {
-                    val data = resultData ?: "null"
-                    val extras = getResultExtras(false)
-                    val extraKeys = extras?.keySet()?.take(4)?.joinToString() ?: "none"
-                    ServiceEventLogStore.add(
-                        "Media key $phase finished: resultCode=$resultCode, resultData=$data, extras=$extraKeys"
-                    )
-                }
-            },
-            handler,
-            0,
-            null,
-            null,
-        )
     }
 
     private fun launchApp(appPackage: String) {
@@ -731,12 +710,6 @@ class KeyMapperService : Service() {
         var longSent: Boolean = false,
         var timeout: Runnable? = null,
     )
-
-    private enum class MediaAction(val keyCode: Int) {
-        NEXT(KeyEvent.KEYCODE_MEDIA_NEXT),
-        PREVIOUS(KeyEvent.KEYCODE_MEDIA_PREVIOUS),
-        PLAY_PAUSE(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE),
-    }
 
     companion object {
         const val ACTION_RESTORE = "com.anton111111.haval.m6.keymapper.RESTORE"

@@ -75,15 +75,16 @@ class KeyMapperViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setAction(value: Int, longPress: Boolean, action: KeyAction) {
+        require(!action.requiresAppSelection()) { "Use setAppLaunch for ${action.name}" }
         viewModelScope.launch { store.updateAction(value, longPress, action) }
     }
 
-    fun setActionTargetApp(value: Int, longPress: Boolean, packageName: String?) {
-        viewModelScope.launch { store.updateActionTargetApp(value, longPress, packageName) }
+    fun setAppLaunch(value: Int, longPress: Boolean, packageName: String) {
+        viewModelScope.launch { store.setAppLaunch(value, longPress, packageName) }
     }
 
-    fun resetRule(value: Int) {
-        viewModelScope.launch { store.resetRule(value) }
+    fun setRemapEnabled(button: ButtonDefinition, enabled: Boolean) {
+        viewModelScope.launch { store.setRemapEnabled(button, enabled) }
     }
 
     fun clearLastCrash() {

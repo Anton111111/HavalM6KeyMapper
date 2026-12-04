@@ -1,44 +1,43 @@
 package com.anton111111.haval.m6.keymapper.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ButtonRuleTest {
     @Test
-    fun settingShortActionDisablesUnchangedLongAction() {
-        val result = ButtonRule(0x21).withAction(false, KeyAction.MEDIA_NEXT)
+    fun settingShortActionKeepsLongActionDisabled() {
+        val result = ButtonRule(0x21, enabled = true).withAction(false, KeyAction.MEDIA_NEXT)
 
         assertEquals(KeyAction.MEDIA_NEXT, result.shortAction)
         assertEquals(KeyAction.DISABLE, result.longAction)
     }
 
     @Test
-    fun settingLongActionDisablesUnchangedShortAction() {
-        val result = ButtonRule(0x21).withAction(true, KeyAction.MEDIA_PREVIOUS)
+    fun stockFunctionIsBlockedOnlyWhileRemapEnabled() {
+        val rule = ButtonRule(0x21, shortAction = KeyAction.MEDIA_NEXT)
 
-        assertEquals(KeyAction.DISABLE, result.shortAction)
-        assertEquals(KeyAction.MEDIA_PREVIOUS, result.longAction)
+        assertFalse(rule.overridesStock())
+        assertTrue(rule.copy(enabled = true).overridesStock())
     }
 
     @Test
-    fun selectingDefaultOnOneGestureDoesNotRestoreStockForWholeButton() {
-        val configured = ButtonRule(0x21).withAction(false, KeyAction.MEDIA_NEXT)
-        val result = configured.withAction(false, KeyAction.DEFAULT)
+    fun initialRuleUsesStockEquivalentAction() {
+        val rule = initialRule(ButtonDefinition(0x05, "K_VOLUME_UP", "Громкость +"))
 
-        assertEquals(KeyAction.DISABLE, result.shortAction)
-        assertEquals(KeyAction.DISABLE, result.longAction)
+        assertTrue(rule.enabled)
+        assertEquals(KeyAction.MEDIA_VOLUME_UP, rule.shortAction)
+        assertEquals(KeyAction.MEDIA_VOLUME_UP, rule.longAction)
     }
 
     @Test
-    fun selectingDefaultOnAnOverriddenButtonKeepsBothGesturesBlocked() {
-        val configured = ButtonRule(0x21)
-            .withAction(false, KeyAction.MEDIA_NEXT)
-            .withAction(false, KeyAction.DEFAULT)
+    fun initialRuleDisablesButtonWithoutStockEquivalent() {
+        val rule = initialRule(ButtonDefinition(0x21, "K_SOURCE", "MODE"))
 
-        assertEquals(KeyAction.DISABLE, configured.shortAction)
-        assertEquals(KeyAction.DISABLE, configured.longAction)
-        assertEquals(true, configured.overridesStock())
+        assertEquals(KeyAction.DISABLE, rule.shortAction)
+        assertEquals(KeyAction.DISABLE, rule.longAction)
     }
 
     @Test
