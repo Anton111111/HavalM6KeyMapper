@@ -517,19 +517,31 @@ class KeyMapperService : Service() {
     }
 
     private fun executeGesture(rule: ButtonRule, longPress: Boolean, buttonTitle: String) {
-        val action = rule.action(longPress)
         val pressType = if (longPress) "long press" else "short press"
-        if (action == KeyAction.DISABLE) {
+        if (!rule.dependsOnForegroundApp() && rule.actions.action(longPress) == KeyAction.DISABLE) {
             ServiceEventLogStore.add("Button $buttonTitle ($pressType): no event")
             return
         }
         worker.execute {
-            try {
+            // The foreground app is looked up only for buttons with per-app overrides.
+            val actions = if (rule.dependsOnForegroundApp()) {
                 val topActivity = getTopActivityComponentName()
+                val override = rule.appOverride(topActivity?.packageName)
                 ServiceEventLogStore.add(
                     "Button $buttonTitle ($pressType): topActivity=" +
-                        (topActivity?.flattenToShortString() ?: "unavailable")
+                        (topActivity?.flattenToShortString() ?: "unavailable") +
+                        ", actions=" + (override?.let { "override ${it.packageName}" } ?: "button")
                 )
+                override?.actions ?: rule.actions
+            } else {
+                rule.actions
+            }
+            val action = actions.action(longPress)
+            if (action == KeyAction.DISABLE) {
+                ServiceEventLogStore.add("Button $buttonTitle ($pressType): no event")
+                return@execute
+            }
+            try {
                 when (action) {
                     KeyAction.CLIMATE_TEMP_UP -> pulseClimate("ac_temp_inc_front_b")
                     KeyAction.CLIMATE_TEMP_DOWN -> pulseClimate("ac_temp_dec_front_b")
@@ -554,7 +566,7 @@ class KeyMapperService : Service() {
                     KeyAction.MEDIA_NEXT -> mediaKeys.dispatch(MediaCommand.NEXT)
                     KeyAction.MEDIA_PREVIOUS -> mediaKeys.dispatch(MediaCommand.PREVIOUS)
                     KeyAction.APP_LAUNCH -> {
-                        val appPackage = rule.appPackage(longPress)
+                        val appPackage = actions.appPackage(longPress)
                         if (appPackage.isNullOrBlank()) {
                             ServiceEventLogStore.add(
                                 "Button $buttonTitle ($pressType): app launch skipped; app not selected"

@@ -31,15 +31,26 @@ class SettingsStore(private val context: Context) {
         }
     }
 
-    suspend fun updateAction(value: Int, longPress: Boolean, action: KeyAction) {
-        updateRule(value) { it?.withAction(longPress, action) }
+    /** [ownerPackage] null edits the button's own actions, otherwise its override for that app. */
+    suspend fun updateAction(value: Int, ownerPackage: String?, longPress: Boolean, action: KeyAction) {
+        updateRule(value) { rule -> rule?.updateActions(ownerPackage) { it.withAction(longPress, action) } }
     }
 
     /** Saves the app launch action together with its app, so it never exists without one. */
-    suspend fun setAppLaunch(value: Int, longPress: Boolean, packageName: String) {
-        updateRule(value) {
-            it?.withAction(longPress, KeyAction.APP_LAUNCH)?.withTargetApp(longPress, packageName)
+    suspend fun setAppLaunch(value: Int, ownerPackage: String?, longPress: Boolean, packageName: String) {
+        updateRule(value) { rule ->
+            rule?.updateActions(ownerPackage) {
+                it.withAction(longPress, KeyAction.APP_LAUNCH).withTargetApp(longPress, packageName)
+            }
         }
+    }
+
+    suspend fun addAppOverride(value: Int, packageName: String) {
+        updateRule(value) { it?.withAppOverride(packageName) }
+    }
+
+    suspend fun removeAppOverride(value: Int, packageName: String) {
+        updateRule(value) { it?.withoutAppOverride(packageName) }
     }
 
     private suspend fun updateRule(value: Int, transform: (ButtonRule?) -> ButtonRule?) {

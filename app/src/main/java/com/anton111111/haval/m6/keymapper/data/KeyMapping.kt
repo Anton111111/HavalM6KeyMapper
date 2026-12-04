@@ -40,20 +40,14 @@ data class ButtonDefinition(
     val title: String,
 )
 
-/**
- * Remap settings of one button. While [enabled] the stock function of the button is blocked for
- * both press types, so there is no "default" action to choose from. Disabling keeps the chosen
- * actions, so switching the remap back on restores them.
- */
-data class ButtonRule(
-    val value: Int,
-    val enabled: Boolean = false,
+/** Actions for the short and long press of a button. */
+data class PressActions(
     val shortAction: KeyAction = KeyAction.DISABLE,
     val longAction: KeyAction = KeyAction.DISABLE,
     val shortAppPackage: String? = null,
     val longAppPackage: String? = null,
 ) {
-    fun withAction(longPress: Boolean, action: KeyAction): ButtonRule =
+    fun withAction(longPress: Boolean, action: KeyAction): PressActions =
         if (longPress) {
             copy(
                 longAction = action,
@@ -66,16 +60,64 @@ data class ButtonRule(
             )
         }
 
-    fun withTargetApp(longPress: Boolean, packageName: String?): ButtonRule =
+    fun withTargetApp(longPress: Boolean, packageName: String?): PressActions =
         if (longPress) copy(longAppPackage = packageName) else copy(shortAppPackage = packageName)
-
-    fun overridesStock(): Boolean = enabled
 
     fun action(longPress: Boolean): KeyAction =
         if (longPress) longAction else shortAction
 
     fun appPackage(longPress: Boolean): String? =
         if (longPress) longAppPackage else shortAppPackage
+
+    fun appMissing(longPress: Boolean): Boolean =
+        action(longPress).requiresAppSelection() && appPackage(longPress).isNullOrBlank()
+}
+
+/** Actions that replace the button's own actions while [packageName] is in the foreground. */
+data class AppOverride(
+    val packageName: String,
+    val actions: PressActions,
+)
+
+/**
+ * Remap settings of one button. While [enabled] the stock function of the button is blocked for
+ * both press types, so there is no "default" action to choose from. Disabling keeps the chosen
+ * actions, so switching the remap back on restores them.
+ */
+data class ButtonRule(
+    val value: Int,
+    val enabled: Boolean = false,
+    val actions: PressActions = PressActions(),
+    val appOverrides: List<AppOverride> = emptyList(),
+) {
+    fun overridesStock(): Boolean = enabled
+
+    /** Whether executing a gesture needs the foreground app to pick the actions. */
+    fun dependsOnForegroundApp(): Boolean = appOverrides.isNotEmpty()
+
+    fun actionsFor(foregroundPackage: String?): PressActions =
+        appOverride(foregroundPackage)?.actions ?: actions
+
+    fun appOverride(packageName: String?): AppOverride? =
+        appOverrides.firstOrNull { it.packageName == packageName }
+
+    /** Updates the button's own actions ([ownerPackage] null) or those of an app override. */
+    fun updateActions(ownerPackage: String?, transform: (PressActions) -> PressActions): ButtonRule =
+        if (ownerPackage == null) {
+            copy(actions = transform(actions))
+        } else {
+            copy(appOverrides = appOverrides.map {
+                if (it.packageName == ownerPackage) it.copy(actions = transform(it.actions)) else it
+            })
+        }
+
+    /** Adds an override for [packageName], starting from the button's own actions. */
+    fun withAppOverride(packageName: String): ButtonRule =
+        if (appOverride(packageName) != null) this
+        else copy(appOverrides = appOverrides + AppOverride(packageName, actions))
+
+    fun withoutAppOverride(packageName: String): ButtonRule =
+        copy(appOverrides = appOverrides.filterNot { it.packageName == packageName })
 }
 
 /** Action that reproduces the stock function of [button], if the mapper has one. */
@@ -101,7 +143,11 @@ fun stockEquivalentAction(button: ButtonDefinition): KeyAction? =
 /** Initial rule when the remap of [button] is switched on for the first time. */
 fun initialRule(button: ButtonDefinition): ButtonRule {
     val action = stockEquivalentAction(button) ?: KeyAction.DISABLE
-    return ButtonRule(value = button.value, enabled = true, shortAction = action, longAction = action)
+    return ButtonRule(
+        value = button.value,
+        enabled = true,
+        actions = PressActions(shortAction = action, longAction = action),
+    )
 }
 
 data class MapperSettings(
@@ -152,15 +198,35 @@ val SINGLE_EVENT_BUTTON_KEYS = setOf(0x12, 0x13)
 internal fun encodeRules(rules: Map<Int, ButtonRule>): String {
     val array = JSONArray()
     rules.toSortedMap().forEach { (value, rule) ->
-        array.put(JSONObject()
-            .put("value", value)
-            .put("enabled", rule.enabled)
-            .put("short", rule.shortAction.name)
-            .put("long", rule.longAction.name)
-            .put("shortPackage", rule.shortAppPackage)
-            .put("longPackage", rule.longAppPackage))
+        val overrides = JSONArray()
+        rule.appOverrides.forEach { override ->
+            overrides.put(putActions(JSONObject().put("package", override.packageName), override.actions))
+        }
+        array.put(
+            putActions(JSONObject().put("value", value).put("enabled", rule.enabled), rule.actions)
+                .put("appOverrides", overrides)
+        )
     }
     return array.toString()
+}
+
+private fun putActions(json: JSONObject, actions: PressActions): JSONObject =
+    json.put("short", actions.shortAction.name)
+        .put("long", actions.longAction.name)
+        .put("shortPackage", actions.shortAppPackage)
+        .put("longPackage", actions.longAppPackage)
+
+private fun readActions(json: JSONObject): PressActions {
+    val shortAction = KeyAction.fromStored(json.optString("short"))
+    val longAction = KeyAction.fromStored(json.optString("long"))
+    return PressActions(
+        shortAction = shortAction,
+        longAction = longAction,
+        shortAppPackage = json.optString("shortPackage")
+            .takeIf { it.isNotBlank() && shortAction.requiresAppSelection() },
+        longAppPackage = json.optString("longPackage")
+            .takeIf { it.isNotBlank() && longAction.requiresAppSelection() },
+    )
 }
 
 internal fun decodeRules(json: String?): Map<Int, ButtonRule> {
@@ -171,16 +237,18 @@ internal fun decodeRules(json: String?): Map<Int, ButtonRule> {
         val item = array.getJSONObject(index)
         val value = item.getInt("value")
         require(value in 0..255) { "Invalid saved button value: $value" }
-        val shortAction = KeyAction.fromStored(item.optString("short"))
-        val longAction = KeyAction.fromStored(item.optString("long"))
+        val overrides = item.optJSONArray("appOverrides")
         result[value] = ButtonRule(
             value = value,
             // Rules saved before the remap switch existed were stored only while active.
             enabled = item.optBoolean("enabled", true),
-            shortAction = shortAction,
-            longAction = longAction,
-            shortAppPackage = item.optString("shortPackage").takeIf { it.isNotBlank() && shortAction.requiresAppSelection() },
-            longAppPackage = item.optString("longPackage").takeIf { it.isNotBlank() && longAction.requiresAppSelection() },
+            actions = readActions(item),
+            appOverrides = (0 until (overrides?.length() ?: 0)).mapNotNull { overrideIndex ->
+                val override = overrides!!.getJSONObject(overrideIndex)
+                val packageName = override.optString("package").takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                AppOverride(packageName, readActions(override))
+            }.distinctBy { it.packageName },
         )
     }
     return result

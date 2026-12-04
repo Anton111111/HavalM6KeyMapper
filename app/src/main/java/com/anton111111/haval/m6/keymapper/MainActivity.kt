@@ -23,7 +23,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.ViewTimeline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -61,12 +65,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.anton111111.haval.m6.keymapper.data.AppOverride
 import com.anton111111.haval.m6.keymapper.data.ButtonDefinition
 import com.anton111111.haval.m6.keymapper.data.ButtonRule
 import com.anton111111.haval.m6.keymapper.data.KeyAction
 import com.anton111111.haval.m6.keymapper.data.KeyMapperViewModel
 import com.anton111111.haval.m6.keymapper.data.LaunchableApp
 import com.anton111111.haval.m6.keymapper.data.MapperUiState
+import com.anton111111.haval.m6.keymapper.data.PressActions
 import com.anton111111.haval.m6.keymapper.data.SINGLE_EVENT_BUTTON_KEYS
 import com.anton111111.haval.m6.keymapper.data.requiresAppSelection
 import com.anton111111.haval.m6.keymapper.service.ServiceEventLogStore
@@ -160,8 +166,10 @@ private fun KeyMapperScreen(viewModel: KeyMapperViewModel) {
         quietMode = state.settings.quietMode,
         onSetQuietMode = viewModel::setQuietMode,
         onRestoreStockKeys = viewModel::restoreStockKeys,
-        onSetAction = { value, long, action -> viewModel.setAction(value, long, action) },
+        onSetAction = viewModel::setAction,
         onSetAppLaunch = viewModel::setAppLaunch,
+        onAddAppOverride = viewModel::addAppOverride,
+        onRemoveAppOverride = viewModel::removeAppOverride,
         onSetRemapEnabled = viewModel::setRemapEnabled,
         onClearLastCrash = viewModel::clearLastCrash,
         onShareCrash = { crash -> activity?.shareCrash(crash) },
@@ -181,8 +189,10 @@ private fun KeyMapperContent(
     quietMode: Boolean,
     onSetQuietMode: (Boolean) -> Unit,
     onRestoreStockKeys: () -> Unit,
-    onSetAction: (Int, Boolean, KeyAction) -> Unit,
-    onSetAppLaunch: (Int, Boolean, String) -> Unit,
+    onSetAction: (Int, String?, Boolean, KeyAction) -> Unit,
+    onSetAppLaunch: (Int, String?, Boolean, String) -> Unit,
+    onAddAppOverride: (Int, String) -> Unit,
+    onRemoveAppOverride: (Int, String) -> Unit,
     onSetRemapEnabled: (ButtonDefinition, Boolean) -> Unit,
     onClearLastCrash: () -> Unit,
     onShareCrash: (String) -> Unit,
@@ -282,7 +292,9 @@ private fun KeyMapperContent(
                             "«Переназначить» и выберите действия для короткого и длинного нажатия. " +
                             "Пока переназначение кнопки включено, её штатная функция отключена " +
                             "для обоих видов нажатия. Чтобы вернуть заводское поведение, выключите " +
-                            "«Переназначить» в карточке кнопки или нажмите «Восстановить штатные кнопки и выключить».",
+                            "«Переназначить» в карточке кнопки или нажмите «Восстановить штатные кнопки и выключить». " +
+                            "Кнопкой «Добавить переназначение для приложения» можно задать отдельные " +
+                            "действия, которые срабатывают, только когда выбранное приложение на экране.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -319,6 +331,11 @@ private fun KeyMapperContent(
                         contentColor = MaterialTheme.colorScheme.onTertiary,
                     )
                 ) {
+                    Icon(
+                        imageVector = Icons.Default.Restore,
+                        contentDescription = null
+                    )
+                    Spacer(Modifier.width(4.dp))
                     Text("Восстановить штатные кнопки и выключить")
                 }
             }
@@ -327,10 +344,19 @@ private fun KeyMapperContent(
                     button = button,
                     rule = state.settings.rules[button.value] ?: ButtonRule(button.value),
                     launchableApps = state.launchableApps,
-                    onAction = { long, action -> onSetAction(button.value, long, action) },
-                    onAppLaunch = { long, packageName ->
-                        onSetAppLaunch(button.value, long, packageName)
+                    onAction = { owner, long, action ->
+                        onSetAction(
+                            button.value,
+                            owner,
+                            long,
+                            action
+                        )
                     },
+                    onAppLaunch = { owner, long, packageName ->
+                        onSetAppLaunch(button.value, owner, long, packageName)
+                    },
+                    onAddAppOverride = { onAddAppOverride(button.value, it) },
+                    onRemoveAppOverride = { onRemoveAppOverride(button.value, it) },
                     onRemapEnabled = { onSetRemapEnabled(button, it) },
                 )
             }
@@ -427,26 +453,29 @@ private fun ServiceLogDialog(
     }
 }
 
+/**
+ * Callbacks take the owner package: null edits the button's own actions, a package name edits
+ * the override used while that app is in the foreground.
+ */
 @Composable
 private fun ButtonCard(
     button: ButtonDefinition,
     rule: ButtonRule,
     launchableApps: List<LaunchableApp>,
-    onAction: (Boolean, KeyAction) -> Unit,
-    onAppLaunch: (Boolean, String) -> Unit,
+    onAction: (String?, Boolean, KeyAction) -> Unit,
+    onAppLaunch: (String?, Boolean, String) -> Unit,
+    onAddAppOverride: (String) -> Unit,
+    onRemoveAppOverride: (String) -> Unit,
     onRemapEnabled: (Boolean) -> Unit,
 ) {
     val hasOverride = rule.overridesStock()
     val supportsLongPress = button.value !in SINGLE_EVENT_BUTTON_KEYS
     // A switched-off remap is not applied, so its incomplete settings are not an error.
-    val shortAppMissing = hasOverride &&
-        rule.shortAction.requiresAppSelection() && rule.shortAppPackage.isNullOrBlank()
-    val longAppMissing = hasOverride && supportsLongPress &&
-            rule.longAction.requiresAppSelection() &&
-            rule.longAppPackage.isNullOrBlank()
-    val appSelectionMissing = shortAppMissing || longAppMissing
-    // Press type (true = long) whose app is being picked; null while the picker is closed.
-    var appPickerFor by remember { mutableStateOf<Boolean?>(null) }
+    val appSelectionMissing = hasOverride &&
+            (listOf(rule.actions) + rule.appOverrides.map(AppOverride::actions)).any {
+                it.appMissing(false) || (supportsLongPress && it.appMissing(true))
+            }
+    var showAddOverridePicker by remember { mutableStateOf(false) }
     Card(
         Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(
@@ -494,64 +523,169 @@ private fun ButtonCard(
                 },
                 style = MaterialTheme.typography.bodyMedium,
             )
-            // «Запуск приложения» сохраняется только вместе с выбранным приложением: до выбора
-            // в пикере действие не меняется, а закрытие пикера оставляет прежнее значение.
-            val selectAction = { long: Boolean, action: KeyAction ->
-                if (action.requiresAppSelection()) appPickerFor = long else onAction(long, action)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ActionDropdown("Короткое:", rule.shortAction) { selectAction(false, it) }
-                if (supportsLongPress) {
-                    ActionDropdown("Длинное:", rule.longAction) { selectAction(true, it) }
-                }
-            }
+            PressActionsEditor(
+                actions = rule.actions,
+                supportsLongPress = supportsLongPress,
+                launchableApps = launchableApps,
+                onAction = { long, action -> onAction(null, long, action) },
+                onAppLaunch = { long, packageName -> onAppLaunch(null, long, packageName) },
+            )
             if (!supportsLongPress) {
                 Text("Для этой кнопки доступно только SINGLE-событие")
             }
-            if (rule.shortAction.requiresAppSelection()) {
-                if (shortAppMissing) {
-                    Text(
-                        "Требуется выбрать приложение для короткого нажатия!",
-                        color = MaterialTheme.colorScheme.onError,
-                    )
-                }
-                AppSelector(
-                    label = "Приложение для короткого",
-                    selectedPackage = rule.shortAppPackage,
-                    apps = launchableApps,
-                    onClick = { appPickerFor = false },
-                )
-            }
-            if (supportsLongPress && rule.longAction.requiresAppSelection()) {
-                if (longAppMissing) {
-                    Text(
-                        "Требуется выбрать приложение для длинного нажатия",
-                        color = MaterialTheme.colorScheme.onError,
-                    )
-                }
-                AppSelector(
-                    label = "Приложение для длинного",
-                    selectedPackage = rule.longAppPackage,
-                    apps = launchableApps,
-                    onClick = { appPickerFor = true },
-                )
-            }
-            appPickerFor?.let { long ->
-                AppPickerDialog(
-                    title = if (long) "Приложение для длинного нажатия" else "Приложение для короткого нажатия",
-                    selectedPackage = if (rule.action(long).requiresAppSelection()) rule.appPackage(long) else null,
-                    apps = launchableApps,
-                    onSelected = { packageName ->
-                        appPickerFor = null
-                        onAppLaunch(long, packageName)
+            rule.appOverrides.forEach { override ->
+                AppOverrideCard(
+                    override = override,
+                    supportsLongPress = supportsLongPress,
+                    launchableApps = launchableApps,
+                    onAction = { long, action -> onAction(override.packageName, long, action) },
+                    onAppLaunch = { long, packageName ->
+                        onAppLaunch(override.packageName, long, packageName)
                     },
-                    onDismiss = { appPickerFor = null },
+                    onRemove = { onRemoveAppOverride(override.packageName) },
                 )
             }
+            OutlinedButton(
+                onClick = { showAddOverridePicker = true }, colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.tertiary,
+                    contentColor = MaterialTheme.colorScheme.onTertiary,
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Add,
+                    contentDescription = null
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("Добавить переназначение для приложения")
+            }
+        }
+    }
+    if (showAddOverridePicker) {
+        AppPickerDialog(
+            title = "Действия, когда на экране приложение",
+            selectedPackage = null,
+            apps = launchableApps.filter { rule.appOverride(it.packageName) == null },
+            onSelected = { packageName ->
+                showAddOverridePicker = false
+                onAddAppOverride(packageName)
+            },
+            onDismiss = { showAddOverridePicker = false },
+        )
+    }
+}
+
+@Composable
+private fun AppOverrideCard(
+    override: AppOverride,
+    supportsLongPress: Boolean,
+    launchableApps: List<LaunchableApp>,
+    onAction: (Boolean, KeyAction) -> Unit,
+    onAppLaunch: (Boolean, String) -> Unit,
+    onRemove: () -> Unit,
+) {
+    val appLabel = launchableApps.firstOrNull { it.packageName == override.packageName }?.label
+        ?: override.packageName
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+        ),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Когда на экране: $appLabel", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        override.packageName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = onRemove, colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.7f),
+                        contentColor = MaterialTheme.colorScheme.onTertiary,
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = null
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Удалить")
+                }
+            }
+            PressActionsEditor(
+                actions = override.actions,
+                supportsLongPress = supportsLongPress,
+                launchableApps = launchableApps,
+                onAction = onAction,
+                onAppLaunch = onAppLaunch,
+            )
         }
     }
 }
 
+/**
+ * Short/long action pickers. «Запуск приложения» сохраняется только вместе с выбранным
+ * приложением: до выбора в пикере действие не меняется, а закрытие пикера оставляет прежнее значение.
+ */
+@Composable
+private fun PressActionsEditor(
+    actions: PressActions,
+    supportsLongPress: Boolean,
+    launchableApps: List<LaunchableApp>,
+    onAction: (Boolean, KeyAction) -> Unit,
+    onAppLaunch: (Boolean, String) -> Unit,
+) {
+    // Press type (true = long) whose app is being picked; null while the picker is closed.
+    var appPickerFor by remember { mutableStateOf<Boolean?>(null) }
+    val selectAction = { long: Boolean, action: KeyAction ->
+        if (action.requiresAppSelection()) appPickerFor = long else onAction(long, action)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ActionDropdown("Короткое:", actions.shortAction) { selectAction(false, it) }
+        if (supportsLongPress) {
+            ActionDropdown("Длинное:", actions.longAction) { selectAction(true, it) }
+        }
+    }
+    val pressTypes = if (supportsLongPress) listOf(false, true) else listOf(false)
+    pressTypes.filter { actions.action(it).requiresAppSelection() }.forEach { long ->
+        val pressName = if (long) "длинного" else "короткого"
+        if (actions.appMissing(long)) {
+            Text(
+                "Требуется выбрать приложение для $pressName нажатия!",
+                color = MaterialTheme.colorScheme.onError,
+            )
+        }
+        AppSelector(
+            label = "Приложение для $pressName",
+            selectedPackage = actions.appPackage(long),
+            apps = launchableApps,
+            onClick = { appPickerFor = long },
+        )
+    }
+    appPickerFor?.let { long ->
+        AppPickerDialog(
+            title = if (long) "Приложение для длинного нажатия" else "Приложение для короткого нажатия",
+            selectedPackage = if (actions.action(long).requiresAppSelection()) actions.appPackage(
+                long
+            ) else null,
+            apps = launchableApps,
+            onSelected = { packageName ->
+                appPickerFor = null
+                onAppLaunch(long, packageName)
+            },
+            onDismiss = { appPickerFor = null },
+        )
+    }
+}
 
 @Composable
 private fun AuthorInfoBlock() {
@@ -721,31 +855,42 @@ private fun KeyMapperScreenPreview() {
         0x78 to ButtonRule(
             value = 0x78,
             enabled = true,
-            shortAction = KeyAction.MEDIA_NEXT,
-            longAction = KeyAction.MEDIA_PLAY,
+            actions = PressActions(
+                shortAction = KeyAction.MEDIA_NEXT,
+                longAction = KeyAction.MEDIA_PLAY,
+            ),
+            appOverrides = listOf(
+                AppOverride(
+                    packageName = "ru.yandex.yandexnavi",
+                    actions = PressActions(
+                        shortAction = KeyAction.APP_LAUNCH,
+                        shortAppPackage = "ru.yandex.yandexmaps",
+                    ),
+                ),
+            ),
         ),
         0x51 to ButtonRule(
             value = 0x51,
             enabled = true,
-            shortAction = KeyAction.APP_LAUNCH,
-            longAction = KeyAction.DISABLE,
-            shortAppPackage = "ru.yandex.yandexmaps",
+            actions = PressActions(
+                shortAction = KeyAction.APP_LAUNCH,
+                shortAppPackage = "ru.yandex.yandexmaps",
+            ),
         ),
         0x52 to ButtonRule(
             value = 0x52,
             enabled = true,
-            shortAction = KeyAction.MEDIA_PREVIOUS,
-            longAction = KeyAction.DISABLE
+            actions = PressActions(shortAction = KeyAction.MEDIA_PREVIOUS),
         ),
         0x13 to ButtonRule(
             value = 0x13,
             enabled = true,
-            shortAction = KeyAction.MEDIA_VOLUME_UP,
+            actions = PressActions(shortAction = KeyAction.MEDIA_VOLUME_UP),
         ),
         0x21 to ButtonRule(
             value = 0x21,
             enabled = true,
-            shortAction = KeyAction.APP_LAUNCH,
+            actions = PressActions(shortAction = KeyAction.APP_LAUNCH),
         ),
     )
     val previewApps = listOf(
@@ -779,8 +924,10 @@ private fun KeyMapperScreenPreview() {
             quietMode = false,
             onSetQuietMode = {},
             onRestoreStockKeys = {},
-            onSetAction = { _, _, _ -> },
-            onSetAppLaunch = { _, _, _ -> },
+            onSetAction = { _, _, _, _ -> },
+            onSetAppLaunch = { _, _, _, _ -> },
+            onAddAppOverride = { _, _ -> },
+            onRemoveAppOverride = { _, _ -> },
             onSetRemapEnabled = { _, _ -> },
             onClearLastCrash = {},
             onShareCrash = {},

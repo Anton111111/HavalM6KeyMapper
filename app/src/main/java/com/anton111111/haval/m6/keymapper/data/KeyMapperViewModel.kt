@@ -74,13 +74,21 @@ class KeyMapperViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun setAction(value: Int, longPress: Boolean, action: KeyAction) {
+    fun setAction(value: Int, ownerPackage: String?, longPress: Boolean, action: KeyAction) {
         require(!action.requiresAppSelection()) { "Use setAppLaunch for ${action.name}" }
-        viewModelScope.launch { store.updateAction(value, longPress, action) }
+        viewModelScope.launch { store.updateAction(value, ownerPackage, longPress, action) }
     }
 
-    fun setAppLaunch(value: Int, longPress: Boolean, packageName: String) {
-        viewModelScope.launch { store.setAppLaunch(value, longPress, packageName) }
+    fun setAppLaunch(value: Int, ownerPackage: String?, longPress: Boolean, packageName: String) {
+        viewModelScope.launch { store.setAppLaunch(value, ownerPackage, longPress, packageName) }
+    }
+
+    fun addAppOverride(value: Int, packageName: String) {
+        viewModelScope.launch { store.addAppOverride(value, packageName) }
+    }
+
+    fun removeAppOverride(value: Int, packageName: String) {
+        viewModelScope.launch { store.removeAppOverride(value, packageName) }
     }
 
     fun setRemapEnabled(button: ButtonDefinition, enabled: Boolean) {
