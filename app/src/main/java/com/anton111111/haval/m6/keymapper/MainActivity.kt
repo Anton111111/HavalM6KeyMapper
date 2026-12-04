@@ -6,6 +6,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,7 +20,6 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -753,6 +759,14 @@ private fun AppSelector(
     }
 }
 
+/**
+ * Gap kept free above the picker: the head unit's status bar is not reported as a system inset,
+ * so a card reaching the top of the screen lets taps on its upper rows hit the status bar.
+ */
+private val AppPickerTopMargin = 72.dp
+private val AppPickerBottomMargin = 24.dp
+private val AppPickerMaxWidth = 640.dp
+
 @Composable
 private fun AppPickerDialog(
     title: String,
@@ -761,41 +775,127 @@ private fun AppPickerDialog(
     onSelected: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            if (apps.isEmpty()) {
-                Text("Не найдено приложений, которые можно запустить")
-            } else {
-                LazyColumn(Modifier.heightIn(max = 480.dp)) {
-                    items(apps, key = LaunchableApp::packageName) { app ->
-                        val selected = app.packageName == selectedPackage
-                        TextButton(
-                            onClick = { onSelected(app.packageName) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.fillMaxWidth()) {
-                                Text(
-                                    if (selected) "✓ ${app.label}" else app.label,
-                                    style = MaterialTheme.typography.titleMedium,
-                                )
-                                Text(
-                                    app.packageName,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        AppPickerLayout(
+            title = title,
+            selectedPackage = selectedPackage,
+            apps = apps,
+            onSelected = onSelected,
+            onDismiss = onDismiss,
+        )
+    }
+}
+
+/** The picker's on-screen layout, kept separate from [Dialog] so it can be previewed as-is. */
+@Composable
+private fun AppPickerLayout(
+    title: String,
+    selectedPackage: String?,
+    apps: List<LaunchableApp>,
+    onSelected: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            // The dialog window covers the screen, so taps around the card dismiss it here.
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            )
+            .padding(
+                top = AppPickerTopMargin,
+                bottom = AppPickerBottomMargin,
+                start = 24.dp,
+                end = 24.dp,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = AppPickerMaxWidth)
+                .fillMaxWidth()
+                // Swallow taps on the card so they don't reach the dismissing backdrop.
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {},
+                ),
+            shape = MaterialTheme.shapes.extraLarge,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+        ) {
+            Column(Modifier.padding(top = 24.dp, bottom = 8.dp)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+                if (apps.isEmpty()) {
+                    Text(
+                        "Не найдено приложений, которые можно запустить",
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.weight(1f, fill = false),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) {
+                        items(apps, key = LaunchableApp::packageName) { app ->
+                            AppPickerRow(
+                                app = app,
+                                selected = app.packageName == selectedPackage,
+                                onClick = { onSelected(app.packageName) },
+                            )
                         }
                     }
                 }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    OutlinedButton(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = HavalColorAccentSoft,
+                        )
+                    ) { Text("Отмена") }
+                }
             }
-        },
-        confirmButton = {},
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
-        },
-    )
+        }
+    }
+}
+
+@Composable
+private fun AppPickerRow(
+    app: LaunchableApp,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    TextButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(
+                if (selected) "✓ ${app.label}" else app.label,
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onPrimary,
+            )
+            Text(
+                app.packageName,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
 }
 
 @Composable
@@ -963,5 +1063,56 @@ private fun ServiceLogDialogPreview() {
             onShare = {},
             onClose = {},
         )
+    }
+}
+
+@Preview(name = "App picker dialog", showBackground = true, widthDp = 960, heightDp = 540)
+@Composable
+private fun AppPickerDialogPreview() {
+    val apps = listOf(
+        LaunchableApp("ru.yandex.yandexmaps", "Яндекс Карты"),
+        LaunchableApp("ru.yandex.yandexnavi", "Яндекс Навигатор"),
+        LaunchableApp("com.google.android.apps.maps", "Google Maps"),
+        LaunchableApp("ru.yandex.music", "Яндекс Музыка"),
+        LaunchableApp("com.spotify.music", "Spotify"),
+        LaunchableApp("com.android.settings", "Настройки"),
+        LaunchableApp("com.android.chrome", "Chrome"),
+        LaunchableApp("com.google.android.youtube", "YouTube"),
+    )
+    HavalM6Theme {
+        // Dimmed backdrop stands in for the dialog scrim; the layout is the same one shown on device.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.6f))
+        ) {
+            AppPickerLayout(
+                title = "Приложение для короткого нажатия",
+                selectedPackage = "ru.yandex.yandexnavi",
+                apps = apps,
+                onSelected = {},
+                onDismiss = {},
+            )
+        }
+    }
+}
+
+@Preview(name = "App picker dialog (empty)", showBackground = true, widthDp = 960, heightDp = 540)
+@Composable
+private fun AppPickerDialogEmptyPreview() {
+    HavalM6Theme {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.6f))
+        ) {
+            AppPickerLayout(
+                title = "Действия, когда на экране приложение",
+                selectedPackage = null,
+                apps = emptyList(),
+                onSelected = {},
+                onDismiss = {},
+            )
+        }
     }
 }
