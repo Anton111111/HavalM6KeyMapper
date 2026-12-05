@@ -547,16 +547,27 @@ class KeyMapperService : Service() {
                     KeyAction.CLIMATE_TEMP_DOWN -> pulseClimate("ac_temp_dec_front_b")
                     KeyAction.CLIMATE_FAN_UP -> pulseClimate("ac_blower_speed_inc_front_b")
                     KeyAction.CLIMATE_FAN_DOWN -> pulseClimate("ac_blower_speed_dec_front_b")
-                    KeyAction.CLIMATE_AC_TOGGLE -> {
-                        val enabled = climateClient.getBoolean("ac_cold_status_b")
-                        check(climateClient.setBoolean("ac_cold_status_b", !enabled)) {
-                            "HVAC rejected AC toggle"
-                        }
-                    }
+                    KeyAction.CLIMATE_AC_TOGGLE -> toggleClimate("ac_cold_status_b")
                     KeyAction.CLIMATE_RECIRC_TOGGLE -> {
                         val mode = climateClient.getInt("ac_loop_mode3_i")
                         check(climateClient.setInt("ac_loop_mode3_i", if (mode == 1) 0 else 1)) {
                             "HVAC rejected recirculation toggle"
+                        }
+                    }
+                    KeyAction.CLIMATE_AUTO_ON -> check(climateClient.setBoolean("ac_auto_front_b", true)) {
+                        "HVAC rejected AUTO on"
+                    }
+                    KeyAction.CLIMATE_FRONT_DEFROST_TOGGLE -> toggleClimate("ac_defrost_icon_b")
+                    KeyAction.CLIMATE_AIRFLOW_CYCLE -> {
+                        val current = climateClient.getInt("ac_blowermode_front_i")
+                        // Same order as the mode buttons in the stock climate app, left to right.
+                        // Any other mode (auto, off, defrost) starts the cycle from the first one.
+                        val next = AIRFLOW_MODES.getOrElse(AIRFLOW_MODES.indexOf(current) + 1) {
+                            AIRFLOW_MODES.first()
+                        }
+                        ServiceEventLogStore.add("Airflow mode $current -> $next")
+                        check(climateClient.setInt("ac_blowermode_front_i", next)) {
+                            "HVAC rejected airflow mode $next"
                         }
                     }
                     KeyAction.MEDIA_VOLUME_UP -> mediaKeys.dispatch(MediaCommand.VOLUME_UP)
@@ -604,6 +615,11 @@ class KeyMapperService : Service() {
             )
             null
         }
+    }
+
+    private fun toggleClimate(key: String) {
+        val enabled = climateClient.getBoolean(key)
+        check(climateClient.setBoolean(key, !enabled)) { "HVAC rejected toggle $key" }
     }
 
     private fun pulseClimate(key: String) {
@@ -735,6 +751,9 @@ class KeyMapperService : Service() {
         private const val RECOVERY_PENDING = "oem_filter_recovery_pending"
         private const val LONG_PRESS_MS = 800L
         private const val HVAC_PULSE_MS = 300L
+
+        /** Values of ac_blowermode_front_i: face, feet, face+feet, windshield+feet. */
+        private val AIRFLOW_MODES = intArrayOf(1, 3, 2, 4)
         private const val APPLY_DEBOUNCE_AFTER_BOOT_MS = 1_500L
         private const val APPLY_DEBOUNCE_AFTER_REBIND_MS = 1_000L
         private const val APPLY_DEBOUNCE_SETTINGS_MS = 150L

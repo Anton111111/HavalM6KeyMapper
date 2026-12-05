@@ -12,6 +12,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -59,7 +60,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -759,12 +765,7 @@ private fun AppSelector(
     }
 }
 
-/**
- * Gap kept free above the picker: the head unit's status bar is not reported as a system inset,
- * so a card reaching the top of the screen lets taps on its upper rows hit the status bar.
- */
-private val AppPickerTopMargin = 72.dp
-private val AppPickerBottomMargin = 24.dp
+private val AppPickerVerticalMargin = 24.dp
 private val AppPickerMaxWidth = 640.dp
 
 @Composable
@@ -808,8 +809,8 @@ private fun AppPickerLayout(
                 onClick = onDismiss,
             )
             .padding(
-                top = AppPickerTopMargin,
-                bottom = AppPickerBottomMargin,
+                top = AppPickerVerticalMargin,
+                bottom = AppPickerVerticalMargin,
                 start = 24.dp,
                 end = 24.dp,
             ),
@@ -898,6 +899,15 @@ private fun AppPickerRow(
     }
 }
 
+/**
+ * Gap kept free above the action menu: the head unit's status bar is not reported as a system
+ * inset, so a menu reaching the top of the screen lets taps on its first rows hit the status bar.
+ */
+private val ActionMenuTopMargin = 72.dp
+
+/** Matches the window margin Material 3 keeps below a dropdown menu. */
+private val ActionMenuBottomMargin = 48.dp
+
 @Composable
 private fun RowScope.ActionDropdown(
     label: String,
@@ -905,8 +915,19 @@ private fun RowScope.ActionDropdown(
     onSelected: (KeyAction) -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
+    var anchorBounds by remember { mutableStateOf(Rect.Zero) }
+    val windowHeight = LocalWindowInfo.current.containerSize.height
+    val density = LocalDensity.current
+    // The menu may sit below or above its button; cap its height so it fits in the larger gap
+    // without reaching the status bar. Longer lists scroll inside the menu.
+    val menuMaxHeight = with(density) {
+        val below = windowHeight - anchorBounds.bottom - ActionMenuBottomMargin.toPx()
+        val above = anchorBounds.top - ActionMenuTopMargin.toPx()
+        maxOf(below, above, 0f).toDp()
+    }
     Column(Modifier.weight(1f)) {
         Row(
+            modifier = Modifier.onGloballyPositioned { anchorBounds = it.boundsInWindow() },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -925,7 +946,11 @@ private fun RowScope.ActionDropdown(
                 )
             }
         }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = menuMaxHeight),
+        ) {
             KeyAction.entries.forEach { action ->
                 DropdownMenuItem(
                     text = { Text(action.title) },
