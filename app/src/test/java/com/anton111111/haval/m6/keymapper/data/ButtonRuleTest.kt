@@ -33,8 +33,33 @@ class ButtonRuleTest {
     }
 
     @Test
-    fun initialRuleDisablesButtonWithoutStockEquivalent() {
+    fun initialRuleForModeSwitchesToNextSource() {
         val rule = initialRule(ButtonDefinition(0x21, "K_SOURCE", "MODE"))
+
+        assertEquals(KeyAction.MEDIA_NEXT_SOURCE, rule.actions.shortAction)
+        assertEquals(KeyAction.MEDIA_NEXT_SOURCE, rule.actions.longAction)
+    }
+
+    @Test
+    fun initialRuleForCallButtons() {
+        assertEquals(
+            KeyAction.PHONE_CALL,
+            initialRule(ButtonDefinition(0x61, "K_PHONE_ON", "Вызов")).actions.shortAction,
+        )
+        assertEquals(
+            KeyAction.DISABLE,
+            initialRule(ButtonDefinition(0x62, "K_PHONE_OFF", "Завершить вызов")).actions.shortAction,
+        )
+    }
+
+    @Test
+    fun storedHangUpActionBecomesDisabled() {
+        assertEquals(KeyAction.DISABLE, KeyAction.fromStored("PHONE_HANG_UP"))
+    }
+
+    @Test
+    fun initialRuleDisablesButtonWithoutStockEquivalent() {
+        val rule = initialRule(ButtonDefinition(0x2E, "K_NAVI", "Навигация"))
 
         assertEquals(KeyAction.DISABLE, rule.actions.shortAction)
         assertEquals(KeyAction.DISABLE, rule.actions.longAction)

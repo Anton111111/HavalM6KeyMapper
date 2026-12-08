@@ -13,16 +13,21 @@ import org.json.JSONObject
 enum class MediaCommand(
     val oemKeyValue: Int,
     val oemKeyName: String,
-    val androidKeyCode: Int,
-    val isVolume: Boolean = false,
+    /** Android key used when hardkey.json is unreadable; null means the adayo.keyEvent.* broadcast. */
+    val fallbackAndroidKey: Int?,
 ) {
-    VOLUME_UP(0x05, "K_VOLUME_UP", KeyEvent.KEYCODE_VOLUME_UP, isVolume = true),
-    VOLUME_DOWN(0x06, "K_VOLUME_DOWN", KeyEvent.KEYCODE_VOLUME_DOWN, isVolume = true),
+    VOLUME_UP(0x05, "K_VOLUME_UP", null),
+    VOLUME_DOWN(0x06, "K_VOLUME_DOWN", null),
     PREVIOUS(0x79, "K_PREV", KeyEvent.KEYCODE_MEDIA_PREVIOUS),
     // BT-источник штатного Media понимает только PLAY(126)/PAUSE(127), а не PLAY_PAUSE(85).
     PLAY(0x75, "K_PLAY", KeyEvent.KEYCODE_MEDIA_PLAY),
     PAUSE(0x76, "K_PAUSE", KeyEvent.KEYCODE_MEDIA_PAUSE),
     NEXT(0x78, "K_NEXT", KeyEvent.KEYCODE_MEDIA_NEXT),
+    // MODE на руле: KeyEventService только рассылает K_SOURCE, источник переключает его получатель.
+    NEXT_SOURCE(0x21, "K_SOURCE", null),
+    // Наши действия во время звонка не выполняются, поэтому срабатывает только реакция вне звонка:
+    // BtCommandReceiver nFore по onKeyUp открывает телефон, если он не на экране.
+    PHONE_CALL(0x61, "K_PHONE_ON", null),
 }
 
 /**
@@ -76,8 +81,8 @@ class MediaKeyDispatcher(private val context: Context) {
     private fun resolveOemKey(command: MediaCommand): OemKey {
         var result = OemKey(
             name = command.oemKeyName,
-            broadcast = if (command.isVolume) "true" else "false",
-            androidKey = if (command.isVolume) null else command.androidKeyCode,
+            broadcast = (command.fallbackAndroidKey == null).toString(),
+            androidKey = command.fallbackAndroidKey,
         )
         runCatching {
             val vendor = context.createPackageContext(KEY_SERVICE_PACKAGE, 0)

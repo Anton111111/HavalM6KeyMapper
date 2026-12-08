@@ -309,10 +309,25 @@ private fun KeyMapperContent(
                             "действия, которые срабатывают, только когда выбранное приложение на экране.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Когда переназначение не действует:\n" +
+                            "• Во время звонка. Все переназначения временно отключаются.\n" +
+                            "• Пока включена камера заднего хода. \n" +
+                            "• Пока выключено «Фоновое переназначение» или сервис ещё запускается " +
+                            "после включения ГУ.\n" +
+                            "После окончания звонка или выключения камеры переназначения снова работают " +
+                            "без перезапуска.",
+                    color = HavalColorWarning
+                )
             }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Фоновое переназначение", Modifier.weight(1f))
+                    Text(
+                        "Фоновое переназначение",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
                     HavalSwitch(
                         checked = state.settings.serviceEnabled,
                         onCheckedChange = onSetServiceEnabled,
@@ -322,7 +337,11 @@ private fun KeyMapperContent(
             }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Тихий режим (без Toast)", Modifier.weight(1f))
+                    Text(
+                        "Тихий режим (без Toast)",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge
+                    )
                     HavalSwitch(
                         checked = quietMode,
                         onCheckedChange = onSetQuietMode,

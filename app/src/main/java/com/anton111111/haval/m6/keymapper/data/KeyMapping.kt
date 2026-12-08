@@ -20,12 +20,16 @@ enum class KeyAction(val title: String, val climate: Boolean = false) {
     MEDIA_PAUSE("Медиа: пауза"),
     MEDIA_NEXT("Медиа: следующий трек"),
     MEDIA_PREVIOUS("Медиа: предыдущий трек"),
+    MEDIA_NEXT_SOURCE("Медиа: следующий источник"),
+    PHONE_CALL("Телефония: Вызов"),
     APP_LAUNCH("Приложение: запустить");
 
     companion object {
         fun fromStored(value: String?): KeyAction =
             when (value) {
                 "APP_TOGGLE" -> APP_LAUNCH
+                // Removed: remaps are ignored during calls, so it could never end one.
+                "PHONE_HANG_UP" -> DISABLE
                 // Legacy "DEFAULT" on one press type of a remapped button already meant "nothing".
                 else -> entries.firstOrNull { it.name == value } ?: DISABLE
             }
@@ -132,6 +136,8 @@ fun stockEquivalentAction(button: ButtonDefinition): KeyAction? =
         "K_PREV" -> KeyAction.MEDIA_PREVIOUS
         "K_PLAY" -> KeyAction.MEDIA_PLAY
         "K_PAUSE" -> KeyAction.MEDIA_PAUSE
+        "K_SOURCE" -> KeyAction.MEDIA_NEXT_SOURCE
+        "K_PHONE_ON" -> KeyAction.PHONE_CALL
         else -> when (button.value) {
             0x05, 0x13 -> KeyAction.MEDIA_VOLUME_UP
             0x06, 0x12 -> KeyAction.MEDIA_VOLUME_DOWN
@@ -139,6 +145,8 @@ fun stockEquivalentAction(button: ButtonDefinition): KeyAction? =
             0x79 -> KeyAction.MEDIA_PREVIOUS
             0x75 -> KeyAction.MEDIA_PLAY
             0x76 -> KeyAction.MEDIA_PAUSE
+            0x21 -> KeyAction.MEDIA_NEXT_SOURCE
+            0x61 -> KeyAction.PHONE_CALL
             else -> null
         }
     }

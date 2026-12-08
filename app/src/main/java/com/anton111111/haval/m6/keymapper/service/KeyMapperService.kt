@@ -52,6 +52,7 @@ class KeyMapperService : Service() {
     private val presses = mutableMapOf<Int, PressState>()
     private val pulses = mutableMapOf<String, ScheduledFuture<*>>()
     private val climateClient = HvacClient()
+    private val shareInfo = ShareInfoClient()
     private val mediaKeys by lazy { MediaKeyDispatcher(this) }
     private val applyLock = Any()
     private var pendingApply: ScheduledFuture<*>? = null
@@ -486,11 +487,14 @@ class KeyMapperService : Service() {
             1 -> {
                 if (presses[id] == null) {
                     val press = PressState()
+                    // Runs on the single worker thread before any gesture of this press, so the
+                    // gesture sees the stock state from the moment the button went down.
+                    worker.execute { press.stockModeAtStart = stockKeyMode() }
                     press.timeout = Runnable {
                         val current = presses[id]
                         if (current === press && !current.longSent) {
                             current.longSent = true
-                            executeGesture(rule, true, buttonTitle)
+                            executeGesture(rule, true, buttonTitle, press)
                         }
                     }
                     presses[id] = press
@@ -500,14 +504,16 @@ class KeyMapperService : Service() {
             2 -> {
                 val press = presses.remove(id) ?: return
                 press.timeout?.let(handler::removeCallbacks)
-                if (!press.longSent) executeGesture(rule, now - press.startedAt >= LONG_PRESS_MS, buttonTitle)
+                if (!press.longSent) {
+                    executeGesture(rule, now - press.startedAt >= LONG_PRESS_MS, buttonTitle, press)
+                }
             }
             3 -> {
                 val press = presses.getOrPut(id) { PressState() }
                 press.timeout?.let(handler::removeCallbacks)
                 if (!press.longSent) {
                     press.longSent = true
-                    executeGesture(rule, true, buttonTitle)
+                    executeGesture(rule, true, buttonTitle, press)
                 }
             }
             else -> {
@@ -516,13 +522,27 @@ class KeyMapperService : Service() {
         }
     }
 
-    private fun executeGesture(rule: ButtonRule, longPress: Boolean, buttonTitle: String) {
+    private fun executeGesture(
+        rule: ButtonRule,
+        longPress: Boolean,
+        buttonTitle: String,
+        press: PressState? = null,
+    ) {
         val pressType = if (longPress) "long press" else "short press"
         if (!rule.dependsOnForegroundApp() && rule.actions.action(longPress) == KeyAction.DISABLE) {
             ServiceEventLogStore.add("Button $buttonTitle ($pressType): no event")
             return
         }
         worker.execute {
+            // During a call or the rear view camera KeyEventService applies its own key level
+            // instead of ours, so the stock UI keeps the buttons it expects. Our remaps stay out
+            // of the way entirely. The state at press start counts too: hanging up switches the
+            // audio source away from the call before the button is released.
+            val stockMode = press?.stockModeAtStart ?: stockKeyMode()
+            if (stockMode != null) {
+                ServiceEventLogStore.add("Button $buttonTitle ($pressType): ignored during $stockMode")
+                return@execute
+            }
             // The foreground app is looked up only for buttons with per-app overrides.
             val actions = if (rule.dependsOnForegroundApp()) {
                 val topActivity = getTopActivityComponentName()
@@ -576,6 +596,8 @@ class KeyMapperService : Service() {
                     KeyAction.MEDIA_PAUSE -> mediaKeys.dispatch(MediaCommand.PAUSE)
                     KeyAction.MEDIA_NEXT -> mediaKeys.dispatch(MediaCommand.NEXT)
                     KeyAction.MEDIA_PREVIOUS -> mediaKeys.dispatch(MediaCommand.PREVIOUS)
+                    KeyAction.MEDIA_NEXT_SOURCE -> mediaKeys.dispatch(MediaCommand.NEXT_SOURCE)
+                    KeyAction.PHONE_CALL -> mediaKeys.dispatch(MediaCommand.PHONE_CALL)
                     KeyAction.APP_LAUNCH -> {
                         val appPackage = actions.appPackage(longPress)
                         if (appPackage.isNullOrBlank()) {
@@ -600,6 +622,28 @@ class KeyMapperService : Service() {
             }
         }
     }
+
+    /**
+     * The stock mode whose KeyEventService level owns the buttons right now ("call" or "camera"),
+     * or null. A state that cannot be read counts as inactive, so remaps keep working.
+     */
+    private fun stockKeyMode(): String? =
+        when {
+            stockStateActive("call", shareInfo::isCalling) -> "call"
+            stockStateActive("camera", shareInfo::isCameraRunning) -> "camera"
+            else -> null
+        }
+
+    private fun stockStateActive(name: String, lookup: () -> Boolean): Boolean =
+        try {
+            lookup()
+        } catch (exception: Throwable) {
+            Log.w(TAG, "Stock $name state lookup failed", exception)
+            ServiceEventLogStore.add(
+                "Stock $name state lookup failed: ${exception.message ?: exception::class.java.simpleName}"
+            )
+            false
+        }
 
     @Suppress("DEPRECATION")
     private fun getTopActivityComponentName(): ComponentName? {
@@ -737,7 +781,10 @@ class KeyMapperService : Service() {
         val startedAt: Long = android.os.SystemClock.elapsedRealtime(),
         var longSent: Boolean = false,
         var timeout: Runnable? = null,
-    )
+    ) {
+        /** Stock mode when the button went down, see [stockKeyMode]. */
+        @Volatile var stockModeAtStart: String? = null
+    }
 
     companion object {
         const val ACTION_RESTORE = "com.anton111111.haval.m6.keymapper.RESTORE"
